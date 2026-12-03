@@ -33,6 +33,11 @@ CACHE_DIR = pathlib.Path(os.environ.get("FFBRIDGE_POSTMORTEM_CACHE_DIR", str(_AP
 HIERARCHICAL_DIR = normalized.resolve_hierarchical_dir(CACHE_DIR)
 
 CON_REGISTER_NAME = "self"
+
+# FROM self in any spacing or case, also "self" quoted (audit 2026-12-03 P7: a line break between FROM
+# and self made the service prefix a second FROM self and fail).
+_READS_SELF = re.compile(r'\bfrom\s+"?' + re.escape(CON_REGISTER_NAME) + r'"?(?![\w])', re.IGNORECASE)
+
 DUCKDB_THREADS = 8
 DEFAULT_SQL_ROW_LIMIT = 500
 MAX_SQL_ROW_LIMIT = 2000
@@ -725,7 +730,7 @@ def process_sql_macros(sql: str, meta: Dict[str, Any]) -> str:
 def prepare_postmortem_sql(sql: str, meta: Dict[str, Any]) -> str:
     """Substitute player macros and accept DuckDB's FROM-first form."""
     prepared = process_sql_macros(sql.strip().rstrip(";"), meta)
-    if f"from {CON_REGISTER_NAME}" not in prepared.lower():
+    if not _READS_SELF.search(prepared):
         prepared = f"FROM {CON_REGISTER_NAME} " + prepared
     return prepared
 
