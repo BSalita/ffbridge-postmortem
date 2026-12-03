@@ -861,6 +861,7 @@ def prediction_by_session(
         raise ValueError("view must be boards or rankings")
     limit = max(1, min(limit or DEFAULT_SQL_ROW_LIMIT, MAX_SQL_ROW_LIMIT))
     requested_club = str(club).strip() if club is not None and str(club).strip() else None
+    available = None
     if session_id is not None and str(session_id).strip():
         sid = str(session_id).strip()
         if not sid.isdigit():
@@ -876,6 +877,19 @@ def prediction_by_session(
         sid = str(found["session_id"])
     else:
         raise ValueError("session_id or club is required")
+    if available is not None and requested_club and requested_club.isdigit():
+        # The Elo results and the archive can file a session under different clubs (a shared tournament id,
+        # seen live 2026-12-03): skip archived sessions of another club, newest first, at most 20.
+        wanted_club = requested_club.lstrip("0") or "0"
+        for _ in range(20):
+            frame, meta = load_session_for_predictions(sid)
+            if session_predictions.archive_club_code(frame, sid) in (None, "", wanted_club):
+                break
+            available.discard(sid)
+            found = session_predictions.resolve_club_session(requested_club, on_date, available=available)
+            sid = str(found["session_id"])
+        else:
+            raise FileNotFoundError(f"No archived session of club {requested_club} among its latest 20")
     try:
         frame, meta = load_session_for_predictions(sid)
     except FileNotFoundError as exc:

@@ -1,6 +1,7 @@
 import json
 import pathlib
 import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -258,6 +259,26 @@ class SessionPredictionTests(unittest.TestCase):
         self.assertIsNone(result["meta"]["cache_file"] if "cache_file" in result["meta"] else None)
         self.assertEqual(result["session_id"], "282864")
         self.assertEqual(result["meta"]["club_code"], "5802079")
+
+    def test_club_without_date_skips_archived_sessions_of_another_club(self):
+        # live 2026-12-03: session 282893 was the club's in the Elo results but club 5802079's in the archive
+        frame = pl.DataFrame({"Board": [1]})
+        manifest = pl.DataFrame({"session_id": ["282893", "282800"]})
+        found = [{"session_id": "282893", "date": "2026-12-01", "club_code": "5801085"},
+                 {"session_id": "282800", "date": "2026-11-24", "club_code": "5801085"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "metadata.json").write_text("{}", encoding="utf-8")
+            with (
+                patch.object(svc, "HIERARCHICAL_DIR", Path(tmp)),
+                patch.object(svc.normalized, "latest_hierarchical_manifest", return_value=manifest),
+                patch.object(svc, "load_session_for_predictions", side_effect=lambda sid: (frame, {"session_id": sid})),
+                patch("ffbridge_session_predictions.resolve_club_session", side_effect=found) as resolve,
+                patch("ffbridge_session_predictions.archive_club_code", side_effect=["5802079", "5801085", "5801085"]),
+                patch("ffbridge_session_predictions.prediction_payload", return_value={"rows": []}),
+            ):
+                result = svc.prediction_by_session(club="5801085", view="rankings", limit=10)
+        self.assertEqual(result["session_id"], "282800")
+        self.assertNotIn("282893", resolve.call_args.kwargs["available"])
 
     def test_session_predictions_fail_when_the_archive_is_missing(self):
         with patch.object(svc, "HIERARCHICAL_DIR", None):
