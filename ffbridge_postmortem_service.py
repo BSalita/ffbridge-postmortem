@@ -867,11 +867,25 @@ def prediction_by_session(
             raise ValueError("session_id must contain only digits")
         found: Dict[str, Any] = {"session_id": sid}
     elif requested_club:
-        found = session_predictions.resolve_club_session(requested_club, on_date)
+        available = None
+        if not on_date and HIERARCHICAL_DIR is not None and (HIERARCHICAL_DIR / "metadata.json").is_file():
+            manifest = normalized.latest_hierarchical_manifest(HIERARCHICAL_DIR)
+            if not manifest.is_empty():
+                available = set(manifest["session_id"].cast(pl.Utf8).to_list())
+        found = session_predictions.resolve_club_session(requested_club, on_date, available=available)
         sid = str(found["session_id"])
     else:
         raise ValueError("session_id or club is required")
-    frame, meta = load_session_for_predictions(sid)
+    try:
+        frame, meta = load_session_for_predictions(sid)
+    except FileNotFoundError as exc:
+        if "not in the postmortem archive" not in str(exc):
+            raise
+        where = f" (club {found.get('club_code')}, {found.get('date')})" if found.get("date") else ""
+        raise FileNotFoundError(
+            f"Session {sid}{where} has no postmortem yet: call ffbridge_postmortem_generate for a player "
+            "who played it, then call again."
+        ) from exc
     archive_club = session_predictions.archive_club_code(frame, sid)
     wanted = None
     if requested_club and requested_club.isdigit():
@@ -887,6 +901,9 @@ def prediction_by_session(
     meta["club_code"] = found.get("club_code") or archive_club
     if found.get("tournament_name"):
         meta["tournament_name"] = found["tournament_name"]
+    if found.get("latest_with_postmortem"):
+        meta["latest_with_postmortem"] = True
+        meta["newer_sessions_without_postmortem"] = found["newer_sessions_without_postmortem"]
     payload = session_predictions.prediction_payload(
         frame,
         sid,

@@ -38,7 +38,7 @@ import time
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import polars as pl
 
@@ -208,11 +208,15 @@ def _parse_iso_date(value: Optional[str]) -> Optional[str]:
     return day
 
 
-def resolve_club_session(club: str, on_date: Optional[str] = None) -> Dict[str, Any]:
+def resolve_club_session(
+    club: str, on_date: Optional[str] = None, available: Optional[Set[str]] = None
+) -> Dict[str, Any]:
     """The club's session on ``on_date``, or its latest session when the date is omitted.
 
     A club code or a club name is accepted. Two sessions on the same day is an
-    error; pass ``session_id`` instead of guessing.
+    error; pass ``session_id`` instead of guessing. With ``available`` (session ids
+    that have a built postmortem) and no date, the latest session among them; the
+    answer then says how many newer sessions have none yet (audit 2026-12-03 F2).
     """
     query = str(club or "").strip()
     if not query:
@@ -271,13 +275,28 @@ def resolve_club_session(club: str, on_date: Optional[str] = None) -> Dict[str, 
     clubs = [code for code in sessions["club_code"].unique().to_list() if code]
     if not query.isdigit() and len(clubs) > 1:
         raise ValueError(f"Club name {query!r} matches {sorted(clubs)}. Pass a club code.")
+    skipped = 0
+    if available is not None and not day:
+        built = sessions.filter(pl.col("session_id").is_in(sorted(available)))
+        if built.is_empty():
+            raise FileNotFoundError(
+                f"No session of club {query} has a postmortem yet (its latest is "
+                f"{sessions['session_id'][0]} on {sessions['date'][0]}): call ffbridge_postmortem_generate "
+                "for a player who played it, then call again."
+            )
+        skipped = sessions.height - sessions.filter(pl.col("date") <= built["date"][0]).height
+        sessions = built
     row = sessions.row(0, named=True)
-    return {
+    found = {
         "session_id": row["session_id"],
         "date": row["date"],
         "club_code": row["club_code"],
         "tournament_name": row["tournament_name"],
     }
+    if available is not None and not day:
+        found["latest_with_postmortem"] = True
+        found["newer_sessions_without_postmortem"] = int(skipped)
+    return found
 
 
 _PUBLISHED_ID_COLUMNS = (

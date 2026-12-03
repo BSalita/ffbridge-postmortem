@@ -251,7 +251,7 @@ class SessionPredictionTests(unittest.TestCase):
             ) as payload,
         ):
             result = svc.prediction_by_session(club="5802079", on_date="2026-10-21", view="rankings", limit=10)
-        resolve.assert_called_once_with("5802079", "2026-10-21")
+        resolve.assert_called_once_with("5802079", "2026-10-21", available=None)
         load.assert_called_once_with("282864")
         payload.assert_called_once()
         self.assertIsNone(result["meta"]["player_id"])
