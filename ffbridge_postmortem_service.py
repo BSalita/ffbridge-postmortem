@@ -378,6 +378,32 @@ def personalize(
     raise ValueError(f"Player {pid} not found in any Player_ID_[NESW] column of the cached postmortem.")
 
 
+def _require_final_archive_copy(frame: pl.DataFrame, session_id: Any, source: str) -> None:
+    """Refuse an archived copy that is not FFBridge's final result.
+
+    The archives keep final results only. A copy archived before that rule
+    (every Pct_NS 0) reads as missing, so the rebuilt cache frame is used.
+    """
+    reason = create.unarchivable_reason(frame)
+    if reason is not None:
+        raise FileNotFoundError(
+            f"{source} copy of session {session_id} is not final: {reason}. "
+            f"Generate it again with ffbridge_postmortem_generate(session_id={str(session_id)!r})."
+        )
+
+
+def _rebuilt_cache_file(player_id: str, session_id: str) -> pathlib.Path:
+    """The player's cache file for a session whose archived copies are not final."""
+    for entry in list_cached_postmortems(player_id):
+        if entry["session_id"] == session_id and "source" not in entry:
+            return CACHE_DIR / entry["file"]
+    raise FileNotFoundError(
+        f"Session {session_id} was archived before FFBridge published its percentages "
+        f"and has no rebuilt postmortem for player {player_id}. Generate it again with "
+        f"ffbridge_postmortem_generate(player_id={player_id!r}, session_id={session_id!r})."
+    )
+
+
 def _load_hierarchical_postmortem(
     player_id: str, session_id: str
 ) -> Tuple[pl.DataFrame, Dict[str, Any]]:
@@ -415,6 +441,7 @@ def _load_hierarchical_postmortem(
         raise FileNotFoundError(
             f"Hierarchical archive has no rows for session {session_id}"
         )
+    _require_final_archive_copy(frame, session_id, "Hierarchical archive")
     # An archive not yet migrated with migrate_ffbridge_deal_mismatch.py lacks the flag.
     frame = deal_check.ensure_deal_mismatch(frame)
     frame, meta = personalize(frame, str(player_id))
@@ -464,6 +491,7 @@ def load_session_for_predictions(session_id: str) -> Tuple[pl.DataFrame, Dict[st
     )
     if frame.is_empty():
         raise FileNotFoundError(f"Hierarchical archive has no rows for session {sid}")
+    _require_final_archive_copy(frame, sid, "Hierarchical archive")
     frame = deal_check.ensure_deal_mismatch(frame)
     game_date = None
     if "Date" in frame.columns:
@@ -671,15 +699,15 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     personalize it for the player. Returns (df, meta).
 
     The hierarchical archive is preferred: older per-player cache files predate
-    columns such as DD_Lead_Cost and SC_Guess_Declarer.
+    columns such as DD_Lead_Cost and SC_Guess_Declarer. An archived copy with
+    every Pct_NS 0 was stored before FFBridge published the game; it is
+    skipped, so the cache frame the generator rebuilt is read instead.
     """
     if session_id is None:
         newest = _newest_hierarchical_session(str(player_id))
         if newest is not None:
             newer = _newer_unarchived_game(str(player_id), newest[1])
-            if newer is None:
-                return _load_hierarchical_postmortem(str(player_id), newest[0])
-            session_id = newer
+            session_id = newer if newer is not None else newest[0]
     if session_id is not None:
         try:
             return _load_hierarchical_postmortem(str(player_id), str(session_id))
@@ -689,6 +717,16 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
         str(player_id), session_id
     )
     df = _read_parquet_cached(path)
+    if is_archive and create.unarchivable_reason(df) is not None:
+        if session_id is None:
+            session_id = str(
+                archive.archived_sessions_for_player(
+                    player_match_ids(str(player_id))
+                )["session_id"][0]
+            )
+        path = _rebuilt_cache_file(str(player_id), str(session_id))
+        is_archive, cache_player_id = False, _parse_cache_filename(path.name)["player_id"]
+        df = _read_parquet_cached(path)
     # Cache files are named with the Lancelot person id. Personalize with the
     # requested id plus the filename id so license 9500754 and Lancelot 246273
     # both match whichever namespace Player_ID_* actually stores.

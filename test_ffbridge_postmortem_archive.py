@@ -607,6 +607,42 @@ class HierarchicalOpeningLeadTests(unittest.TestCase):
                 self.assertEqual(meta["data_source"], "cache")
                 self.assertEqual(meta["session_id"], "102")
 
+    def test_archived_copy_without_percentages_gives_way_to_the_rebuilt_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Archived before FFBridge published the game: every Pct_NS is 0.
+            unscored = _lead_frame().with_columns(pl.lit(0.0).alias("Pct_NS"))
+            production = self._production(tmp, _lead_frame())
+            normalized.write_hierarchical_session(
+                unscored, session_id="100", revision="r1", output_dir=production
+            )
+            flat = pathlib.Path(tmp) / "flat-archive"
+            archive.archive_session(unscored, "100", archive_dir=flat)
+            archive.rebuild_indexes(flat)
+            cache_dir = pathlib.Path(tmp) / "cache"
+            cache_dir.mkdir()
+            rebuilt = cache_dir / "df-100-10.parquet"
+            _lead_frame().write_parquet(rebuilt)
+            resolved = create.ResolvedPlayer(
+                lancelot_id="10", license_number="10", requested_id="10"
+            )
+            with (
+                patch.object(service, "HIERARCHICAL_DIR", production),
+                patch.object(service, "CACHE_DIR", cache_dir),
+                patch.object(archive, "DEFAULT_ARCHIVE_DIR", flat),
+                patch.object(create, "resolve_player", return_value=resolved),
+            ):
+                for session_id in ("100", None):
+                    frame, meta = service.load_postmortem("10", session_id)
+                    self.assertEqual(meta["data_source"], "cache")
+                    self.assertEqual(meta["session_id"], "100")
+                    self.assertEqual(frame["Pct_NS"].to_list(), [0.6, 0.4])
+                with self.assertRaisesRegex(FileNotFoundError, "not final"):
+                    service.load_session_for_predictions("100")
+
+                rebuilt.unlink()
+                with self.assertRaisesRegex(FileNotFoundError, "no rebuilt postmortem"):
+                    service.load_postmortem("10", "100")
+
 
 class HierarchicalMigrationTests(unittest.TestCase):
     def test_migration_adds_lead_columns_and_rejects_old_reads(self):
