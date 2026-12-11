@@ -25,11 +25,19 @@ import polars as pl
 
 import build_ffbridge_postmortem_archive as builder
 import ffbridge_postmortem_normalized as normalized
-from mlBridge.mlBridgeAugmentLib import add_dd_lead_cost
+from mlBridge.mlBridgeAugmentLib import (
+    add_dd_lead_cost,
+    extract_contract_strain,
+    extract_declarer_from_contract,
+)
 
 
 PLAYER_ID_COLUMNS = tuple(f"Player_ID_{seat}" for seat in normalized.SEATS)
-JOIN_KEYS = ("Board", *PLAYER_ID_COLUMNS)
+# The four players alone do not identify a result: some raw sessions credit two
+# plays of a board to the same lineup (e.g. session 113979), so the contract's
+# strain and declarer are part of the key. Stage 4 derives both from Contract
+# with the same mlBridge helpers used below.
+JOIN_KEYS = ("Board", *PLAYER_ID_COLUMNS, "BidSuit", "Declarer_Direction")
 
 
 @functools.cache
@@ -50,6 +58,14 @@ class RawLeadScorer:
         self.source_dir = str(source_dir)
 
     def __call__(self, row: Mapping[str, Any], inputs: pl.DataFrame) -> pl.DataFrame:
+        joined = self.join_leads(row, inputs)
+        scored = add_dd_lead_cost(
+            joined.select("_result_row_id", "PBN", "BidSuit", "Declarer_Direction", "Lead")
+        )
+        return scored.select("_result_row_id", *normalized.LEAD_RESULT_COLUMNS)
+
+    def join_leads(self, row: Mapping[str, Any], inputs: pl.DataFrame) -> pl.DataFrame:
+        """The stored lead inputs with the raw Lead attached to every result."""
         pipeline = builder._load_quality_pipeline()
         session_id = str(row["session_id"])
         team_ids = _complete_sessions(self.source_dir).get(session_id)
@@ -68,15 +84,20 @@ class RawLeadScorer:
         raw, _unmapped = pipeline.load_raw_session(pathlib.Path(self.source_dir), session)
         # The same preparation stage 4 applies before augmenting.
         prepared = builder._prepare_raw_session(raw, row["Date"])
+        prepared = extract_declarer_from_contract(extract_contract_strain(prepared))
+        string_keys = [column for column in JOIN_KEYS if column != "Board"]
+        # Some raw sessions list the same play many times under distinct
+        # play_ids (e.g. session 105247: each of 196 plays 31-57 times), and
+        # stage 4 archived every copy. The copies are identical after
+        # preparation, Lead included, so one copy answers for all of them.
         leads = prepared.select(
             pl.col("Board").cast(pl.Int64),
-            *[pl.col(column).cast(pl.String) for column in PLAYER_ID_COLUMNS],
+            *[pl.col(column).cast(pl.String) for column in string_keys],
             pl.col("Lead").cast(pl.String),
-            pl.lit(True).alias("_matched"),
-        )
+        ).unique(maintain_order=True).with_columns(pl.lit(True).alias("_matched"))
         joined = inputs.with_columns(
             pl.col("Board").cast(pl.Int64),
-            *[pl.col(column).cast(pl.String) for column in PLAYER_ID_COLUMNS],
+            *[pl.col(column).cast(pl.String) for column in string_keys],
         ).join(
             leads,
             on=list(JOIN_KEYS),
@@ -91,10 +112,7 @@ class RawLeadScorer:
                 f"Session {session_id}: {unmatched} of {joined.height} stored results "
                 "have no raw score row"
             )
-        scored = add_dd_lead_cost(
-            joined.select("_result_row_id", "PBN", "BidSuit", "Declarer_Direction", "Lead")
-        )
-        return scored.select("_result_row_id", *normalized.LEAD_RESULT_COLUMNS)
+        return joined
 
 
 def main() -> int:
