@@ -314,7 +314,7 @@ class GenerateJobTests(unittest.TestCase):
                 patch.object(
                     create.pl,
                     "read_parquet",
-                    return_value=pl.DataFrame({"Board": [1]}),
+                    return_value=pl.DataFrame({"Board": [1], "Deal_Mismatch": [False]}),
                 ),
                 patch.object(
                     create.pl,

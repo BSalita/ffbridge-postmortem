@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import duckdb
 import polars as pl
 
+import ffbridge_deal_check as deal_check
 import ffbridge_postmortem_archive as archive
 import ffbridge_postmortem_create as create
 import ffbridge_postmortem_normalized as normalized
@@ -311,7 +312,8 @@ def _read_parquet_cached(path: pathlib.Path) -> pl.DataFrame:
     with _df_cache_lock:
         if key in _df_cache:
             return _df_cache[key]
-    df = pl.read_parquet(path)
+    # Cache and flat-archive files written before the deal check lack the flag.
+    df = deal_check.ensure_deal_mismatch(pl.read_parquet(path))
     with _df_cache_lock:
         if len(_df_cache) >= _DF_CACHE_MAX:
             _df_cache.pop(next(iter(_df_cache)))
@@ -408,11 +410,14 @@ def _load_hierarchical_postmortem(
         raise FileNotFoundError(
             f"Hierarchical archive has no rows for session {session_id}"
         )
+    # An archive not yet migrated with migrate_ffbridge_deal_mismatch.py lacks the flag.
+    frame = deal_check.ensure_deal_mismatch(frame)
     frame, meta = personalize(frame, str(player_id))
     frame = archive.restore_pair_direction(frame, meta["pair_direction"])
     frame = attach_opening_lead(frame, str(session_id))
     meta.update(
         {
+            "deal_mismatch_notice": deal_check.deal_mismatch_notice(frame),
             "session_id": str(session_id),
             "cache_file": None,
             "data_source": "hierarchical_archive",
@@ -454,6 +459,7 @@ def load_session_for_predictions(session_id: str) -> Tuple[pl.DataFrame, Dict[st
     )
     if frame.is_empty():
         raise FileNotFoundError(f"Hierarchical archive has no rows for session {sid}")
+    frame = deal_check.ensure_deal_mismatch(frame)
     game_date = None
     if "Date" in frame.columns:
         raw_date = frame["Date"].drop_nulls()
@@ -704,6 +710,7 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     meta["archive_file"] = str(path) if is_archive else None
     meta["requested_id"] = str(player_id)
     meta["cache_player_id"] = cache_player_id
+    meta["deal_mismatch_notice"] = deal_check.deal_mismatch_notice(df)
     df = attach_opening_lead(df, resolved_session_id)
     return df, meta
 
@@ -788,6 +795,8 @@ def run_sql(df: pl.DataFrame, sql: str, meta: Dict[str, Any], limit: Optional[in
     payload = sql_result_payload(result, sql, limit)
     if prediction_info and prediction_info.get("warning"):
         payload["warning"] = prediction_info["warning"]
+    if meta.get("deal_mismatch_notice"):
+        payload["deal_warning"] = meta["deal_mismatch_notice"]
     return payload
 
 
