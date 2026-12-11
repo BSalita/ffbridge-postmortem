@@ -11,6 +11,8 @@
 				"@Boards_We_Played",
 				"@Our_Best_Boards",
 				"@Our_Worst_Boards",
+				"@MP_Attribution_Summary",
+				"@MP_Attribution_By_Board",
 				"@Boards_We_Declared",
 				"@Boards_I_Declared",
 				"@Boards_Partner_Declared",
@@ -29,6 +31,10 @@
 				"@EV_Max_Pcts",
 				"@Par_Rankings",
 				"@Pct_Per_Round",
+				"@Opponent_Adjusted_Rounds",
+				"@Swing_Boards",
+				"@Flat_Vs_Swing_Boards",
+				"@If_Worst_Boards_Were_Average",
 				"@Frequency_of_Contracts",
 				"@Unique_Bids_All_Boards",
 				"@Unique_Bids_We_Played",
@@ -48,6 +54,11 @@
 				"@Expected_Value_All_Boards",
 				"@Declarer_Rankings",
 				"@Successful_Sacrifices",
+				"@Missed_Sacrifices",
+				"@Phantom_Sacrifices",
+				"@Doubles_Made",
+				"@Doubles_Taken",
+				"@Doubles_Missed",
 				"@Scoring_Errors"
 			],
 			"i18n": {
@@ -417,6 +428,61 @@
 					"fr": {
 						"title": "Plus mauvaises donnes",
 						"help": "**Plus mauvaises donnes de notre paire.**"
+					}
+				}
+			},
+			"MP_Attribution_Summary": {
+				"title": "Where the Matchpoints Went",
+				"help": "**Showing where our matchpoints came from and went, in tops (1.00 is one full board). Each board's percentage minus 50% is split into: the luck of the deal (what the par result scores against the other tables here), bidding (the final contract played double dummy (DD) against par), play (the actual result against the DD result of that contract; on defence the opening lead takes its share of the tricks given up), and the wider field (official percentage minus the percentage against these tables). Session_Pct_Effect is the effect on our session percentage.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Board by board": "@MP_Attribution_By_Board"
+							},
+							{
+								"Worst boards": "@Our_Worst_Boards"
+							},
+							{
+								"Our Mistakes": "@Our_Mistakes"
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC, CAST(COALESCE(DD_Lead_Cost, 0) AS INT) AS Lead_Cost FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT *, CASE WHEN Contract = 'PASS' THEN 0 ELSE Sgn * (CASE WHEN L IS NULL OR DDT IS NULL THEN NULL WHEN DDT >= L + 6 THEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE X WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) + CASE WHEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE X WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) >= 100 THEN (CASE WHEN V THEN 500 ELSE 300 END) ELSE 50 END + CASE L WHEN 6 THEN (CASE WHEN V THEN 750 ELSE 500 END) WHEN 7 THEN (CASE WHEN V THEN 1500 ELSE 1000 END) ELSE 0 END + CASE X WHEN 'X' THEN 50 WHEN 'XX' THEN 100 ELSE 0 END + (DDT - L - 6) * CASE X WHEN 'X' THEN (CASE WHEN V THEN 200 ELSE 100 END) WHEN 'XX' THEN (CASE WHEN V THEN 400 ELSE 200 END) ELSE (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) END WHEN X IN ('X', 'XX') THEN -(CASE WHEN V THEN 300 * (L + 6 - DDT) - 100 WHEN (L + 6 - DDT) = 1 THEN 100 WHEN (L + 6 - DDT) = 2 THEN 300 ELSE 300 * (L + 6 - DDT) - 400 END) * (CASE WHEN X = 'XX' THEN 2 ELSE 1 END) ELSE -(L + 6 - DDT) * (CASE WHEN V THEN 100 ELSE 50 END) END) END AS DD_Score FROM t), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.DD_Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.DD_Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.DD_Score THEN 0.5 ELSE 0.0 END) AS DDp, AVG(CASE WHEN h.Par IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Par THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Par THEN 0.5 ELSE 0.0 END) AS Parp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board), c AS (SELECT h.*, COALESCE(m.Room, h.Pct, 0.5) AS Room, COALESCE(m.DDp, m.Room, h.Pct, 0.5) AS DDp, COALESCE(m.Parp, m.DDp, m.Room, h.Pct, 0.5) AS Parp FROM h LEFT JOIN m USING (Board)), d AS (SELECT *, Parp - 0.5 AS Deal, DDp - Parp AS Bidding, Room - DDp AS Play, COALESCE(Pct, Room) - Room AS Field, CASE WHEN NOT We AND Room < DDp AND T > DDT THEN (Room - DDp) * LEAST(1.0, Lead_Cost * 1.0 / (T - DDT)) ELSE 0.0 END AS Lead_Part FROM c), u AS (SELECT 1 AS Ord, 'Luck of the deal: par result against the other tables' AS Factor, Deal AS v FROM d UNION ALL SELECT 2, 'Our bidding', LEAST(Bidding, 0) FROM d UNION ALL SELECT 3, 'Their bidding', GREATEST(Bidding, 0) FROM d UNION ALL SELECT 4, 'My declarer play', CASE WHEN We AND Me THEN LEAST(Play, 0) ELSE 0 END FROM d UNION ALL SELECT 5, 'Partner declarer play', CASE WHEN We AND NOT Me THEN LEAST(Play, 0) ELSE 0 END FROM d UNION ALL SELECT 6, 'Their defence', CASE WHEN We THEN GREATEST(Play, 0) ELSE 0 END FROM d UNION ALL SELECT 7, 'Our opening lead', Lead_Part FROM d UNION ALL SELECT 8, 'Our later defence', CASE WHEN NOT We THEN LEAST(Play, 0) - Lead_Part ELSE 0 END FROM d UNION ALL SELECT 9, 'Their declarer play', CASE WHEN NOT We THEN GREATEST(Play, 0) ELSE 0 END FROM d UNION ALL SELECT 10, 'Wider field: official % minus % against these tables', Field FROM d UNION ALL SELECT 11, 'Total: our % minus 50%', COALESCE(Pct, Room) - 0.5 FROM d) SELECT Factor, COUNT(*) FILTER (WHERE ABS(v) >= 0.005) AS Boards, ROUND(SUM(GREATEST(v, 0)), 2) + 0.0 AS Tops_Gained, ROUND(SUM(LEAST(v, 0)), 2) + 0.0 AS Tops_Lost, ROUND(SUM(v), 2) + 0.0 AS Net_Tops, ROUND(SUM(v) / COUNT(*), 4) + 0.0 AS Session_Pct_Effect FROM u GROUP BY Ord, Factor ORDER BY Ord"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Où sont passés les points de match",
+						"help": "**D'où viennent et où sont partis nos points de match, en tops (1,00 = une donne entière). Le pourcentage de chaque donne moins 50 % est réparti entre : la chance de la donne (ce que rapporte le par contre les autres tables), les enchères (le contrat final joué en double mort (DD) comparé au par), le jeu de la carte (le résultat réel comparé au résultat DD de ce contrat ; en défense, l'entame prend sa part des levées données) et le champ élargi (pourcentage officiel moins pourcentage contre ces tables). Session_Pct_Effect : effet sur notre pourcentage de séance.**"
+					}
+				}
+			},
+			"MP_Attribution_By_Board": {
+				"title": "Where the Matchpoints Went, Board by Board",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Splitting each board's percentage into four parts that add up to our percentage minus 50%. Deal_Pct: what the par result scores against the other tables here, minus 50%. Bidding_Pct: the final contract played double dummy (DD) against par; below 0 our bidding cost, above 0 theirs did. Play_Pct: the actual result against the DD result of that contract. Field_Pct: official percentage minus the percentage against these tables. Main_Factor names the larger of bidding and play.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Summary": "@MP_Attribution_Summary"
+							},
+							{
+								"Worst boards": "@Our_Worst_Boards"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC, CAST(COALESCE(DD_Lead_Cost, 0) AS INT) AS Lead_Cost FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT *, CASE WHEN Contract = 'PASS' THEN 0 ELSE Sgn * (CASE WHEN L IS NULL OR DDT IS NULL THEN NULL WHEN DDT >= L + 6 THEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE X WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) + CASE WHEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE X WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) >= 100 THEN (CASE WHEN V THEN 500 ELSE 300 END) ELSE 50 END + CASE L WHEN 6 THEN (CASE WHEN V THEN 750 ELSE 500 END) WHEN 7 THEN (CASE WHEN V THEN 1500 ELSE 1000 END) ELSE 0 END + CASE X WHEN 'X' THEN 50 WHEN 'XX' THEN 100 ELSE 0 END + (DDT - L - 6) * CASE X WHEN 'X' THEN (CASE WHEN V THEN 200 ELSE 100 END) WHEN 'XX' THEN (CASE WHEN V THEN 400 ELSE 200 END) ELSE (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) END WHEN X IN ('X', 'XX') THEN -(CASE WHEN V THEN 300 * (L + 6 - DDT) - 100 WHEN (L + 6 - DDT) = 1 THEN 100 WHEN (L + 6 - DDT) = 2 THEN 300 ELSE 300 * (L + 6 - DDT) - 400 END) * (CASE WHEN X = 'XX' THEN 2 ELSE 1 END) ELSE -(L + 6 - DDT) * (CASE WHEN V THEN 100 ELSE 50 END) END) END AS DD_Score FROM t), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.DD_Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.DD_Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.DD_Score THEN 0.5 ELSE 0.0 END) AS DDp, AVG(CASE WHEN h.Par IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Par THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Par THEN 0.5 ELSE 0.0 END) AS Parp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board), c AS (SELECT h.*, COALESCE(m.Room, h.Pct, 0.5) AS Room, COALESCE(m.DDp, m.Room, h.Pct, 0.5) AS DDp, COALESCE(m.Parp, m.DDp, m.Room, h.Pct, 0.5) AS Parp FROM h LEFT JOIN m USING (Board)), d AS (SELECT *, Parp - 0.5 AS Deal, DDp - Parp AS Bidding, Room - DDp AS Play, COALESCE(Pct, Room) - Room AS Field, CASE WHEN NOT We AND Room < DDp AND T > DDT THEN (Room - DDp) * LEAST(1.0, Lead_Cost * 1.0 / (T - DDT)) ELSE 0.0 END AS Lead_Part FROM c) SELECT Board, Contract, Result, T AS Tricks, DDT AS DD_Tricks, ROUND(Pct, 4) AS Pct_{Pair_Direction}, ROUND(Deal, 4) AS Deal_Pct, ROUND(Bidding, 4) AS Bidding_Pct, ROUND(Play, 4) AS Play_Pct, ROUND(Field, 4) AS Field_Pct, CASE WHEN GREATEST(ABS(Bidding), ABS(Play)) < 0.005 THEN 'Par at our table' WHEN ABS(Bidding) >= ABS(Play) THEN CASE WHEN Bidding < 0 THEN 'Our bidding' ELSE 'Their bidding' END WHEN We THEN CASE WHEN Play > 0 THEN 'Their defence' WHEN Me THEN 'My declarer play' ELSE 'Partner declarer play' END WHEN Play > 0 THEN 'Their declarer play' WHEN Lead_Part <= Play - Lead_Part THEN 'Our opening lead' ELSE 'Our later defence' END AS Main_Factor FROM d ORDER BY Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Où sont passés les points de match, donne par donne",
+						"help": "**Le pourcentage de chaque donne réparti en quatre parts dont la somme est notre pourcentage moins 50 %. Deal_Pct : ce que rapporte le par contre les autres tables, moins 50 %. Bidding_Pct : le contrat final joué en double mort (DD) comparé au par ; négatif, nos enchères ont coûté ; positif, celles des adversaires. Play_Pct : le résultat réel comparé au résultat DD de ce contrat. Field_Pct : pourcentage officiel moins pourcentage contre ces tables. Main_Factor désigne la plus grande des parts enchères et jeu.**"
 					}
 				}
 			},
@@ -1223,6 +1289,106 @@
 					}
 				}
 			},
+			"Opponent_Adjusted_Rounds": {
+				"title": "Pct per Round, Adjusted for Opponents",
+				"help": "**Showing each round against how strong those opponents were today. Opponents_Pct_Elsewhere is their average on the boards they played against other pairs; Expected_Pct is 1 minus that, what the rest of the field averaged against them. Pct_vs_Expected above 0 means we did better against them than the field did.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Pct per Round": "@Pct_Per_Round"
+							},
+							{
+								"Boards Your Partnership Played": "@Boards_We_Played"
+							}
+						],
+						"sql": "WITH r AS (SELECT section_name, Pair_Number_{Opponent_Pair_Direction} AS Opp, Pair_Names_{Opponent_Pair_Direction} AS Names, AVG(Pct_{Pair_Direction}) AS Avg_Pct, COUNT(*) AS Boards, STRING_AGG(CAST(Board AS VARCHAR), ', ' ORDER BY Board) AS Board_List FROM self WHERE Boards_We_Played = True GROUP BY section_name, Pair_Number_{Opponent_Pair_Direction}, Pair_Names_{Opponent_Pair_Direction}), e AS (SELECT section_name, Pair_Number_{Opponent_Pair_Direction} AS Opp, Pair_Names_{Opponent_Pair_Direction} AS Names, AVG(Pct_{Opponent_Pair_Direction}) AS Opp_Pct, COUNT(*) AS Opp_Boards FROM self WHERE Boards_We_Played = False GROUP BY section_name, Pair_Number_{Opponent_Pair_Direction}, Pair_Names_{Opponent_Pair_Direction}) SELECT CONCAT(r.section_name, r.Opp, '-{Opponent_Pair_Direction} - ', array_to_string(r.Names, ' - ')) AS Opponents, r.Boards, ROUND(r.Avg_Pct, 4) AS Avg_Pct_{Pair_Direction}, ROUND(e.Opp_Pct, 4) AS Opponents_Pct_Elsewhere, ROUND(1 - e.Opp_Pct, 4) AS Expected_Pct, ROUND(r.Avg_Pct - (1 - e.Opp_Pct), 4) AS Pct_vs_Expected, CASE WHEN e.Opp_Pct IS NULL THEN 'No other boards to compare' WHEN r.Avg_Pct - (1 - e.Opp_Pct) >= 0.05 THEN 'Better than the field did against them' WHEN r.Avg_Pct - (1 - e.Opp_Pct) <= -0.05 THEN 'Worse than the field did against them' ELSE 'About what the field did against them' END AS Verdict, r.Board_List AS Board_List FROM r LEFT JOIN e USING (section_name, Opp, Names) ORDER BY Pct_vs_Expected, Opponents"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Pourcentage par tour, corrigé des adversaires",
+						"help": "**Chaque tour comparé à la force de ces adversaires aujourd'hui. Opponents_Pct_Elsewhere : leur moyenne sur les donnes jouées contre les autres paires ; Expected_Pct : 1 moins cette moyenne, soit ce que le reste du champ a marqué contre eux. Pct_vs_Expected supérieur à 0 : nous avons fait mieux contre eux que le champ.**"
+					}
+				}
+			},
+			"Swing_Boards": {
+				"title": "Swing Boards and Flat Boards",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Showing how much each board we played swung across the tables, most swingy first. Most_Common_Score_Share is the share of tables with the most common score: Flat is half or more, Swing is under 30%, Mixed is between. Score_Spread is the highest North-South score minus the lowest.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Flat vs swing": "@Flat_Vs_Swing_Boards"
+							},
+							{
+								"If our worst boards were average": "@If_Worst_Boards_Were_Average"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH s AS (SELECT Board, Score_NS, COUNT(*) AS c FROM self WHERE Score_NS IS NOT NULL GROUP BY Board, Score_NS), f AS (SELECT Board, CAST(SUM(c) AS INT) AS Board_Tables, COUNT(*) AS Different_Scores, MAX(Score_NS) - MIN(Score_NS) AS Score_Spread, MAX(c) * 1.0 / SUM(c) AS Top_Share FROM s GROUP BY Board), k AS (SELECT Board, COUNT(DISTINCT Contract) AS Different_Contracts FROM self GROUP BY Board), b AS (SELECT o.Board, o.Contract, o.Result, CAST(o.Pct_{Pair_Direction} AS DOUBLE) AS Pct, f.Board_Tables, k.Different_Contracts, f.Different_Scores, f.Score_Spread, f.Top_Share, CASE WHEN f.Top_Share >= 0.5 THEN 'Flat' WHEN f.Top_Share >= 0.3 THEN 'Mixed' ELSE 'Swing' END AS Board_Type FROM self o JOIN f USING (Board) JOIN k USING (Board) WHERE o.Boards_We_Played = True) SELECT Board, Contract, Result, Board_Type, Board_Tables, Different_Contracts, Different_Scores, Score_Spread, ROUND(Top_Share, 2) AS Most_Common_Score_Share, ROUND(Pct, 4) AS Pct_{Pair_Direction} FROM b ORDER BY Top_Share, Score_Spread DESC, Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Donnes à swing et donnes plates",
+						"help": "**Ampleur des écarts entre les tables sur chaque donne que nous avons jouée, les plus mouvementées d'abord. Most_Common_Score_Share : part des tables ayant le score le plus fréquent ; Flat : la moitié ou plus ; Swing : moins de 30 % ; Mixed : entre les deux. Score_Spread : meilleur score Nord-Sud moins le plus mauvais.**"
+					}
+				}
+			},
+			"Flat_Vs_Swing_Boards": {
+				"title": "Our Pct on Flat and Swing Boards",
+				"help": "**Showing our average percentage by board type. Flat: half or more of the tables had the same score. Swing: no score was shared by 30% of the tables. Mixed: between the two.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Swing boards": "@Swing_Boards"
+							},
+							{
+								"If our worst boards were average": "@If_Worst_Boards_Were_Average"
+							}
+						],
+						"sql": "WITH s AS (SELECT Board, Score_NS, COUNT(*) AS c FROM self WHERE Score_NS IS NOT NULL GROUP BY Board, Score_NS), f AS (SELECT Board, CAST(SUM(c) AS INT) AS Board_Tables, COUNT(*) AS Different_Scores, MAX(Score_NS) - MIN(Score_NS) AS Score_Spread, MAX(c) * 1.0 / SUM(c) AS Top_Share FROM s GROUP BY Board), k AS (SELECT Board, COUNT(DISTINCT Contract) AS Different_Contracts FROM self GROUP BY Board), b AS (SELECT o.Board, o.Contract, o.Result, CAST(o.Pct_{Pair_Direction} AS DOUBLE) AS Pct, f.Board_Tables, k.Different_Contracts, f.Different_Scores, f.Score_Spread, f.Top_Share, CASE WHEN f.Top_Share >= 0.5 THEN 'Flat' WHEN f.Top_Share >= 0.3 THEN 'Mixed' ELSE 'Swing' END AS Board_Type FROM self o JOIN f USING (Board) JOIN k USING (Board) WHERE o.Boards_We_Played = True) SELECT Board_Type, COUNT(*) AS Boards, ROUND(AVG(Pct), 4) AS Avg_Pct_{Pair_Direction}, ROUND(MIN(Pct), 4) AS Worst_Pct_{Pair_Direction}, ROUND(MAX(Pct), 4) AS Best_Pct_{Pair_Direction}, STRING_AGG(CAST(Board AS VARCHAR), ', ' ORDER BY Board) AS Board_List FROM b GROUP BY Board_Type ORDER BY CASE Board_Type WHEN 'Flat' THEN 1 WHEN 'Mixed' THEN 2 ELSE 3 END"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Notre pourcentage sur les donnes plates et à swing",
+						"help": "**Notre pourcentage moyen par type de donne. Flat : la moitié des tables ou plus ont le même score. Swing : aucun score n'est partagé par 30 % des tables. Mixed : entre les deux.**"
+					}
+				}
+			},
+			"If_Worst_Boards_Were_Average": {
+				"title": "Rank If Our Worst Boards Were Average",
+				"help": "**Showing our average percentage and rank among the pairs sitting our direction in this report, as played and with our worst board, our three worst boards, or our three best boards rescored at 50%. Other pairs keep their actual scores.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Worst boards": "@Our_Worst_Boards"
+							},
+							{
+								"Rank after removing gifted boards": "@Rankings_Without_Gifts"
+							}
+						],
+						"sql": "WITH p AS (SELECT section_name, Pair_Number_{Pair_Direction} AS Pair, AVG(Pct_{Pair_Direction}) AS Avg_Pct, BOOL_OR(Boards_We_Played) AS Us FROM self WHERE Pct_{Pair_Direction} IS NOT NULL GROUP BY section_name, Pair_Number_{Pair_Direction}, Pair_Names_{Pair_Direction}), o AS (SELECT Board, Pct_{Pair_Direction} AS Pct, ROW_NUMBER() OVER (ORDER BY Pct_{Pair_Direction}, Board) AS Low, ROW_NUMBER() OVER (ORDER BY Pct_{Pair_Direction} DESC, Board) AS High FROM self WHERE Boards_We_Played = True AND Pct_{Pair_Direction} IS NOT NULL), s AS (SELECT 1 AS Ord, 'Actual' AS Scenario, AVG(Pct) AS Avg_Pct, NULL AS Boards_Changed FROM o UNION ALL SELECT 2, 'Worst board scored 50%', AVG(CASE WHEN Low <= 1 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN Low <= 1 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY Low) FROM o UNION ALL SELECT 3, 'Three worst boards scored 50%', AVG(CASE WHEN Low <= 3 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN Low <= 3 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY Low) FROM o UNION ALL SELECT 4, 'Three best boards scored 50%', AVG(CASE WHEN High <= 3 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN High <= 3 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY High) FROM o) SELECT s.Scenario, ROUND(s.Avg_Pct, 4) AS Avg_Pct_{Pair_Direction}, 1 + (SELECT COUNT(*) FROM p WHERE NOT p.Us AND p.Avg_Pct > s.Avg_Pct) AS Rank_{Pair_Direction}, (SELECT COUNT(*) FROM p) AS Pairs_{Pair_Direction}, s.Boards_Changed FROM s ORDER BY s.Ord"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Classement si nos pires donnes étaient moyennes",
+						"help": "**Notre pourcentage moyen et notre rang parmi les paires de notre ligne dans ce rapport, tels que joués puis avec notre pire donne, nos trois pires donnes ou nos trois meilleures donnes ramenées à 50 %. Les autres paires gardent leurs scores réels.**"
+					}
+				}
+			},
 			"Unique_Bids_All_Boards": {
 				"title": "Unique Bids of All Boards at All Tables",
 				"help": "**Showing all boards at all tables having unique bids per strain and contract type.**",
@@ -1392,6 +1558,146 @@
 					"fr": {
 						"title": "Sacrifices réussis",
 						"help": "**Sacrifices réussis, déterminés avec le double mort et le score du par.**"
+					}
+				}
+			},
+			"Missed_Sacrifices": {
+				"title": "Sacrifices We Missed",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Showing boards the opponents declared where par was a sacrifice by our side and we scored worse than par. Par_Contract is the double dummy (DD) sacrifice, Points_Missed is par minus our score, and Pct_Gain_If_Sacrificed is what the par score would have gained against the other tables here.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Phantom sacrifices": "@Phantom_Sacrifices"
+							},
+							{
+								"Successful Sacrifices": "@Successful_Sacrifices"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT * FROM t WHERE NOT We AND Contract <> 'PASS' AND PC['Pair_Direction'] = '{Pair_Direction}' AND PC['Result'] < 0 AND Score < Par), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.Par IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Par THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Par THEN 0.5 ELSE 0.0 END) AS Parp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board) SELECT h.Board, Contract, Result, Score AS Score_{Pair_Direction}, Par AS Par_{Pair_Direction}, CONCAT(PC['Level'], PC['Strain'], UPPER(PC['Doubled']), ' ', PC['Pair_Direction'], CASE WHEN PC['Result'] = 0 THEN ' =' WHEN PC['Result'] > 0 THEN CONCAT(' +', PC['Result']) ELSE CONCAT(' ', PC['Result']) END) AS Par_Contract, Par - Score AS Points_Missed, ROUND(Pct, 4) AS Pct_{Pair_Direction}, ROUND(m.Parp - m.Room, 4) AS Pct_Gain_If_Sacrificed FROM h LEFT JOIN m USING (Board) ORDER BY Points_Missed DESC, h.Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Sacrifices manqués",
+						"help": "**Donnes déclarées par les adversaires où le par était un sacrifice de notre camp et où nous avons marqué moins que le par. Par_Contract : le sacrifice en double mort (DD) ; Points_Missed : le par moins notre score ; Pct_Gain_If_Sacrificed : ce que le par aurait gagné contre les autres tables.**"
+					}
+				}
+			},
+			"Phantom_Sacrifices": {
+				"title": "Phantom Sacrifices",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Showing boards where we outbid the opponents' par contract, went down in a contract that was down by double dummy (DD) too, and lost more than their contract was worth. Par_Contract is their making contract, Points_Lost is par minus our score, and Pct_Gain_If_We_Defended is what the par score would have gained against the other tables here. Without the auction we cannot tell whether they would have bid Par_Contract.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Sacrifices we missed": "@Missed_Sacrifices"
+							},
+							{
+								"Doubles we took": "@Doubles_Taken"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT * FROM t WHERE We AND T < L + 6 AND DDT < L + 6 AND PC['Pair_Direction'] = '{Opponent_Pair_Direction}' AND PC['Result'] >= 0 AND (L * 5 + CASE S WHEN 'C' THEN 1 WHEN 'D' THEN 2 WHEN 'H' THEN 3 WHEN 'S' THEN 4 ELSE 5 END) > (CAST(PC['Level'] AS INT) * 5 + CASE PC['Strain'] WHEN 'C' THEN 1 WHEN 'D' THEN 2 WHEN 'H' THEN 3 WHEN 'S' THEN 4 ELSE 5 END) AND Score < Par), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.Par IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Par THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Par THEN 0.5 ELSE 0.0 END) AS Parp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board) SELECT h.Board, Contract, Result, T AS Tricks, DDT AS DD_Tricks, Score AS Score_{Pair_Direction}, Par AS Par_{Pair_Direction}, CONCAT(PC['Level'], PC['Strain'], UPPER(PC['Doubled']), ' ', PC['Pair_Direction'], CASE WHEN PC['Result'] = 0 THEN ' =' WHEN PC['Result'] > 0 THEN CONCAT(' +', PC['Result']) ELSE CONCAT(' ', PC['Result']) END) AS Par_Contract, Par - Score AS Points_Lost, ROUND(Pct, 4) AS Pct_{Pair_Direction}, ROUND(m.Parp - m.Room, 4) AS Pct_Gain_If_We_Defended FROM h LEFT JOIN m USING (Board) ORDER BY Points_Lost DESC, h.Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Sacrifices fantômes",
+						"help": "**Donnes où nous avons surenchéri sur le contrat du par des adversaires, chuté dans un contrat qui chutait aussi en double mort (DD) et perdu plus que la valeur de leur contrat. Par_Contract : leur contrat gagnant ; Points_Lost : le par moins notre score ; Pct_Gain_If_We_Defended : ce que le par aurait gagné contre les autres tables. Sans les enchères, impossible de savoir s'ils auraient déclaré Par_Contract.**"
+					}
+				}
+			},
+			"Doubles_Made": {
+				"title": "Doubles We Made",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Showing the opponents' contracts we doubled. Score_If_Undoubled is our score for the same tricks without the double, and Pct_Gain_From_Double is what the double gained or cost against the other tables here.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Doubles we missed": "@Doubles_Missed"
+							},
+							{
+								"Doubles we took": "@Doubles_Taken"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT *, Sgn * (CASE WHEN L IS NULL OR T IS NULL THEN NULL WHEN T >= L + 6 THEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE '' WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) + CASE WHEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE '' WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) >= 100 THEN (CASE WHEN V THEN 500 ELSE 300 END) ELSE 50 END + CASE L WHEN 6 THEN (CASE WHEN V THEN 750 ELSE 500 END) WHEN 7 THEN (CASE WHEN V THEN 1500 ELSE 1000 END) ELSE 0 END + CASE '' WHEN 'X' THEN 50 WHEN 'XX' THEN 100 ELSE 0 END + (T - L - 6) * CASE '' WHEN 'X' THEN (CASE WHEN V THEN 200 ELSE 100 END) WHEN 'XX' THEN (CASE WHEN V THEN 400 ELSE 200 END) ELSE (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) END WHEN '' IN ('X', 'XX') THEN -(CASE WHEN V THEN 300 * (L + 6 - T) - 100 WHEN (L + 6 - T) = 1 THEN 100 WHEN (L + 6 - T) = 2 THEN 300 ELSE 300 * (L + 6 - T) - 400 END) * (CASE WHEN '' = 'XX' THEN 2 ELSE 1 END) ELSE -(L + 6 - T) * (CASE WHEN V THEN 100 ELSE 50 END) END) AS Alt_Score FROM t WHERE Contract <> 'PASS' AND NOT We AND X IN ('X', 'XX')), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.Alt_Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Alt_Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Alt_Score THEN 0.5 ELSE 0.0 END) AS Altp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board), j AS (SELECT h.*, m.Room, m.Altp FROM h LEFT JOIN m USING (Board)) SELECT Board, Contract, Result, T AS Tricks, DDT AS DD_Tricks, Score AS Score_{Pair_Direction}, Alt_Score AS Score_If_Undoubled, ROUND(Pct, 4) AS Pct_{Pair_Direction}, ROUND(Room - Altp, 4) AS Pct_Gain_From_Double, CASE WHEN T < L + 6 AND DDT < L + 6 THEN 'Good double: down by double dummy too' WHEN T < L + 6 THEN 'Double worked: makeable contract went down' WHEN DDT >= L + 6 THEN 'Bad double: contract was always making' ELSE 'Unlucky double: our defence let it make' END AS Verdict FROM j ORDER BY Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Nos contres",
+						"help": "**Contrats adverses que nous avons contrés. Score_If_Undoubled : notre score pour les mêmes levées sans le contre ; Pct_Gain_From_Double : ce que le contre a rapporté ou coûté contre les autres tables.**"
+					}
+				}
+			},
+			"Doubles_Taken": {
+				"title": "Doubles We Took",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Showing our contracts the opponents doubled. Score_If_Undoubled is our score for the same tricks without the double, and Pct_Change_From_Double is what their double gained us (above 0) or cost us (below 0) against the other tables here.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Doubles we made": "@Doubles_Made"
+							},
+							{
+								"Phantom sacrifices": "@Phantom_Sacrifices"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT *, Sgn * (CASE WHEN L IS NULL OR T IS NULL THEN NULL WHEN T >= L + 6 THEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE '' WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) + CASE WHEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE '' WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) >= 100 THEN (CASE WHEN V THEN 500 ELSE 300 END) ELSE 50 END + CASE L WHEN 6 THEN (CASE WHEN V THEN 750 ELSE 500 END) WHEN 7 THEN (CASE WHEN V THEN 1500 ELSE 1000 END) ELSE 0 END + CASE '' WHEN 'X' THEN 50 WHEN 'XX' THEN 100 ELSE 0 END + (T - L - 6) * CASE '' WHEN 'X' THEN (CASE WHEN V THEN 200 ELSE 100 END) WHEN 'XX' THEN (CASE WHEN V THEN 400 ELSE 200 END) ELSE (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) END WHEN '' IN ('X', 'XX') THEN -(CASE WHEN V THEN 300 * (L + 6 - T) - 100 WHEN (L + 6 - T) = 1 THEN 100 WHEN (L + 6 - T) = 2 THEN 300 ELSE 300 * (L + 6 - T) - 400 END) * (CASE WHEN '' = 'XX' THEN 2 ELSE 1 END) ELSE -(L + 6 - T) * (CASE WHEN V THEN 100 ELSE 50 END) END) AS Alt_Score FROM t WHERE Contract <> 'PASS' AND We AND X IN ('X', 'XX')), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.Alt_Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Alt_Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Alt_Score THEN 0.5 ELSE 0.0 END) AS Altp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board), j AS (SELECT h.*, m.Room, m.Altp FROM h LEFT JOIN m USING (Board)) SELECT Board, Contract, Result, T AS Tricks, DDT AS DD_Tricks, Score AS Score_{Pair_Direction}, Alt_Score AS Score_If_Undoubled, ROUND(Pct, 4) AS Pct_{Pair_Direction}, ROUND(Room - Altp, 4) AS Pct_Change_From_Double, CASE WHEN T >= L + 6 AND DDT >= L + 6 THEN 'Made: their double was wrong' WHEN T >= L + 6 THEN 'Made: their defence slipped' WHEN Score >= Par THEN 'Down, no worse than par' ELSE 'Down, worse than par' END AS Verdict FROM j ORDER BY Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Contres subis",
+						"help": "**Nos contrats contrés par les adversaires. Score_If_Undoubled : notre score pour les mêmes levées sans le contre ; Pct_Change_From_Double : ce que leur contre nous a rapporté (positif) ou coûté (négatif) contre les autres tables.**"
+					}
+				}
+			},
+			"Doubles_Missed": {
+				"title": "Doubles We Missed",
+				"row_click": "Show every score on board {Board}.",
+				"help": "**Showing the opponents' undoubled contracts that went down, were down by double dummy (DD) too, and would have scored us more matchpoints doubled. Score_If_Doubled is our score for the same tricks doubled, and Pct_Gain_If_Doubled is the gain against the other tables here.**",
+				"prompts": [
+					{
+						"prompt": "",
+						"try_next": [
+							{
+								"Doubles we made": "@Doubles_Made"
+							},
+							{
+								"Opponent Underbid": "@Opponent_Underbid"
+							},
+							{
+								"Every score": "Show every score on board {Board}."
+							}
+						],
+						"sql": "WITH t AS (SELECT Board, Contract, Result, CAST(Tricks AS INT) AS T, CAST(DD_Tricks AS INT) AS DDT, CAST(BidLvl AS INT) AS L, BidSuit AS S, Vul_Declarer AS V, COALESCE(Dbl, '') AS X, Boards_We_Declared AS We, Boards_I_Declared AS Me, CASE WHEN Boards_We_Declared THEN 1 ELSE -1 END AS Sgn, Score_{Pair_Direction} AS Score, Par_{Pair_Direction} AS Par, CAST(Pct_{Pair_Direction} AS DOUBLE) AS Pct, ParContracts[1] AS PC FROM self WHERE Boards_We_Played = True AND Score_{Pair_Direction} IS NOT NULL), h AS (SELECT *, Sgn * (CASE WHEN L IS NULL OR T IS NULL THEN NULL WHEN T >= L + 6 THEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE 'X' WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) + CASE WHEN ((L * (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) + CASE WHEN S = 'N' THEN 10 ELSE 0 END) * CASE 'X' WHEN 'X' THEN 2 WHEN 'XX' THEN 4 ELSE 1 END) >= 100 THEN (CASE WHEN V THEN 500 ELSE 300 END) ELSE 50 END + CASE L WHEN 6 THEN (CASE WHEN V THEN 750 ELSE 500 END) WHEN 7 THEN (CASE WHEN V THEN 1500 ELSE 1000 END) ELSE 0 END + CASE 'X' WHEN 'X' THEN 50 WHEN 'XX' THEN 100 ELSE 0 END + (T - L - 6) * CASE 'X' WHEN 'X' THEN (CASE WHEN V THEN 200 ELSE 100 END) WHEN 'XX' THEN (CASE WHEN V THEN 400 ELSE 200 END) ELSE (CASE WHEN S IN ('C', 'D') THEN 20 ELSE 30 END) END WHEN 'X' IN ('X', 'XX') THEN -(CASE WHEN V THEN 300 * (L + 6 - T) - 100 WHEN (L + 6 - T) = 1 THEN 100 WHEN (L + 6 - T) = 2 THEN 300 ELSE 300 * (L + 6 - T) - 400 END) * (CASE WHEN 'X' = 'XX' THEN 2 ELSE 1 END) ELSE -(L + 6 - T) * (CASE WHEN V THEN 100 ELSE 50 END) END) AS Alt_Score FROM t WHERE Contract <> 'PASS' AND NOT We AND X = '' AND T < L + 6 AND DDT < L + 6), m AS (SELECT h.Board, AVG(CASE WHEN h.Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Score THEN 0.5 ELSE 0.0 END) AS Room, AVG(CASE WHEN h.Alt_Score IS NULL THEN NULL WHEN a.Score_{Pair_Direction} < h.Alt_Score THEN 1.0 WHEN a.Score_{Pair_Direction} = h.Alt_Score THEN 0.5 ELSE 0.0 END) AS Altp FROM h JOIN self a ON a.Board = h.Board AND a.Boards_We_Played = False AND a.Score_{Pair_Direction} IS NOT NULL GROUP BY h.Board), j AS (SELECT h.*, m.Room, m.Altp FROM h LEFT JOIN m USING (Board)) SELECT Board, Contract, Result, T AS Tricks, DDT AS DD_Tricks, Score AS Score_{Pair_Direction}, Alt_Score AS Score_If_Doubled, ROUND(Pct, 4) AS Pct_{Pair_Direction}, ROUND(Altp - Room, 4) AS Pct_Gain_If_Doubled, CASE WHEN L + 6 - DDT >= 2 THEN 'Down two or more by double dummy' ELSE 'Down one by double dummy' END AS Verdict FROM j WHERE Altp > Room ORDER BY Altp - Room DESC, Board"
+					}
+				],
+				"i18n": {
+					"fr": {
+						"title": "Contres manqués",
+						"help": "**Contrats adverses non contrés qui ont chuté, chutaient aussi en double mort (DD) et nous auraient rapporté plus de points de match une fois contrés. Score_If_Doubled : notre score pour les mêmes levées avec le contre ; Pct_Gain_If_Doubled : le gain contre les autres tables.**"
 					}
 				}
 			},
