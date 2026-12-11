@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import duckdb
 import polars as pl
 from tqdm import tqdm
 
+import ffbridge_deal_check as deal_check
 import ffbridge_postmortem_archive as archive
 
 
@@ -55,6 +57,17 @@ OPENING_LEAD_COLUMNS: dict[str, pl.DataType] = {
     **SD_LEAD_RESULT_COLUMNS,
     **SC_RESULT_COLUMNS,
 }
+# True where the club's results do not fit the official deal (ffbridge_deal_check).
+# Stored once metadata.json maps it: migrate_ffbridge_deal_mismatch.py adds the
+# mapping and the column to every archived session.
+DEAL_CHECK_RESULT_COLUMNS: dict[str, pl.DataType] = {
+    deal_check.DEAL_MISMATCH_COLUMN: pl.Boolean,
+}
+DEAL_CHECK_MAPPING_ENTRY = {
+    "table": "results",
+    "storage_column": deal_check.DEAL_MISMATCH_COLUMN,
+    "field": None,
+}
 # Table-contract or seat-perspective metrics, stored as plain results columns.
 # Seed sessions can look board-invariant when every table plays the same
 # contract, and the DD_ prefix would otherwise pack lead scores into the
@@ -69,6 +82,7 @@ RESULT_ONLY_COLUMNS = frozenset(
         "MP_Par_Declarer",
         "MP_Par_Pct_Declarer",
         *OPENING_LEAD_COLUMNS,
+        *DEAL_CHECK_RESULT_COLUMNS,
     }
 )
 HIERARCHICAL_MANIFEST_SCHEMA: dict[str, pl.DataType] = {
@@ -506,6 +520,11 @@ def prepare_hierarchical_session(
     output = pathlib.Path(output_dir)
     metadata = _load_metadata(output)
     mapping = metadata["column_mapping"]
+    if deal_check.DEAL_MISMATCH_COLUMN in mapping:
+        frame = deal_check.ensure_deal_mismatch(frame).with_columns(
+            pl.col(column).cast(dtype, strict=True)
+            for column, dtype in DEAL_CHECK_RESULT_COLUMNS.items()
+        )
     canonical = _with_opening_lead_columns(
         archive.canonicalize_frame(frame), mapping
     ).with_columns(
@@ -1146,4 +1165,157 @@ def migrate_hierarchical_layout(
         "added_columns": list(OPENING_LEAD_COLUMNS),
         **totals,
         "old_fragments_deleted": delete_old_fragments,
+    }
+
+
+# Stored columns the deal check reads, one row per stored result.
+DEAL_CHECK_INPUT_COLUMNS = (
+    "Section_Name",
+    "Tricks",
+    "DD_Tricks",
+    *(f"Player_ID_{seat}" for seat in SEATS),
+)
+
+
+def _deal_mismatch_revision(revision: str) -> str:
+    """The revision of a session fragment once Deal_Mismatch is added to it."""
+    digest = hashlib.sha256(f"{revision}:{deal_check.DEAL_MISMATCH_COLUMN}".encode())
+    return digest.hexdigest()[:16]
+
+
+def _add_deal_mismatch_fragment(
+    output_text: str,
+    row: Mapping[str, Any],
+    mapping: Mapping[str, Mapping[str, str | None]],
+) -> tuple[dict[str, Any], int]:
+    """Write a new revision of one session whose results gain Deal_Mismatch.
+
+    The boards fragment is hard-linked unchanged. Returns the manifest row
+    and the number of flagged results.
+    """
+    output = pathlib.Path(output_text)
+    old_revision = str(row["revision"])
+    revision = _deal_mismatch_revision(old_revision)
+    new_row = dict(row)
+    for path_column in ("boards_path", "results_path"):
+        relative = str(row[path_column])
+        tag = f"revision={old_revision}"
+        if tag not in relative:
+            raise ValueError(f"Fragment path lacks {tag}: {relative}")
+        new_row[path_column] = relative.replace(tag, f"revision={revision}")
+    new_row["revision"] = revision
+    # Strictly later than the old revision, which the manifest's "latest" relies on.
+    old_archived = datetime.fromisoformat(str(row["archived_at"]))
+    new_row["archived_at"] = max(
+        datetime.now(timezone.utc).replace(microsecond=0),
+        old_archived + timedelta(seconds=1),
+    ).isoformat(timespec="seconds")
+    old_boards = output / str(row["boards_path"])
+    new_boards = output / str(new_row["boards_path"])
+    new_results = output / str(new_row["results_path"])
+    session_id = row["session_id"]
+    if new_results.is_file():
+        flagged = pl.read_parquet(new_results, columns=[deal_check.DEAL_MISMATCH_COLUMN])
+    else:
+        results = pl.read_parquet(output / str(row["results_path"]))
+        if deal_check.DEAL_MISMATCH_COLUMN in results.columns:
+            raise ValueError(f"Session {session_id} results already have Deal_Mismatch")
+        in_results = [c for c in DEAL_CHECK_INPUT_COLUMNS if mapping[c]["table"] == "results"]
+        in_boards = [c for c in DEAL_CHECK_INPUT_COLUMNS if mapping[c]["table"] == "boards"]
+        inputs = results.select("Board", *[_mapped_expr(mapping, c) for c in in_results])
+        if in_boards:
+            boards = pl.read_parquet(old_boards).select(
+                "Board", *[_mapped_expr(mapping, c) for c in in_boards]
+            )
+            inputs = inputs.join(
+                boards, on="Board", how="left", validate="m:1", maintain_order="left"
+            )
+        flagged = deal_check.add_deal_mismatch(inputs).select(
+            deal_check.DEAL_MISMATCH_COLUMN
+        )
+        results = results.with_columns(flagged.to_series())
+        if results.height != row["result_rows"]:
+            raise ValueError(f"Row count changed for session {session_id}")
+        _atomic_write_parquet(results, new_results)
+    if not new_boards.is_file():
+        # Fragments are immutable, so the unchanged boards file is shared.
+        new_boards.parent.mkdir(parents=True, exist_ok=True)
+        os.link(old_boards, new_boards)
+    return new_row, int(flagged[deal_check.DEAL_MISMATCH_COLUMN].sum())
+
+
+def add_deal_mismatch_to_archive(
+    output_dir: pathlib.Path,
+    *,
+    workers: int = 1,
+) -> dict[str, Any]:
+    """Add Deal_Mismatch to every archived session and to the layout's mapping.
+
+    Each session whose latest fragment lacks the column gets a new revision:
+    results gain the column, boards are hard-linked. The manifest rows are
+    appended (older revisions stay), and metadata.json gains the mapping only
+    after every session succeeded. A rerun skips finished sessions. Run with
+    stage 4 and the postmortem readers stopped, then rebuild the compacted
+    dataset with src/elo/compact_ffbridge_hierarchical_domains.py.
+    """
+    output = pathlib.Path(output_dir)
+    metadata = _load_metadata(output)
+    mapping = metadata["column_mapping"]
+    absent = [column for column in DEAL_CHECK_INPUT_COLUMNS if column not in mapping]
+    if absent:
+        raise ValueError(f"Layout lacks the deal check inputs {absent}")
+    latest = latest_hierarchical_manifest(output)
+    pending = [
+        row
+        for row in latest.iter_rows(named=True)
+        if deal_check.DEAL_MISMATCH_COLUMN
+        not in pl.read_parquet_schema(output / str(row["results_path"]))
+    ]
+    done: list[tuple[dict[str, Any], int]] = []
+    progress = tqdm(total=len(pending), desc="Adding Deal_Mismatch")
+    if workers > 1 and pending:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(_add_deal_mismatch_fragment, str(output), row, mapping)
+                for row in pending
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                done.append(future.result())
+                progress.update()
+    else:
+        for row in pending:
+            done.append(_add_deal_mismatch_fragment(str(output), row, mapping))
+            progress.update()
+    progress.close()
+    committed = commit_hierarchical_records([item[0] for item in done], output)
+    still_missing = [
+        str(row["session_id"])
+        for row in latest_hierarchical_manifest(output).iter_rows(named=True)
+        if deal_check.DEAL_MISMATCH_COLUMN
+        not in pl.read_parquet_schema(output / str(row["results_path"]))
+    ]
+    if still_missing:
+        raise RuntimeError(
+            f"{len(still_missing)} sessions still lack Deal_Mismatch (archived during "
+            f"the run?); run again. First: {still_missing[:10]}"
+        )
+    if deal_check.DEAL_MISMATCH_COLUMN not in mapping:
+        new_mapping = {**mapping, deal_check.DEAL_MISMATCH_COLUMN: dict(DEAL_CHECK_MAPPING_ENTRY)}
+        with _HIERARCHICAL_LOCK:
+            _atomic_write_json(
+                {
+                    **metadata,
+                    "column_mapping": new_mapping,
+                    "original_columns": len(new_mapping),
+                    "deal_mismatch_added_at": datetime.now(timezone.utc).isoformat(
+                        timespec="seconds"
+                    ),
+                },
+                output / "metadata.json",
+            )
+    return {
+        "sessions": latest.height,
+        "new_revisions": committed,
+        "flagged_results": sum(item[1] for item in done),
+        "mapping_added": deal_check.DEAL_MISMATCH_COLUMN not in mapping,
     }

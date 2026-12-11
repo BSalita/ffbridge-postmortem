@@ -154,6 +154,7 @@
 		"hand_expectations_spinner": "Calculating hand expectations...",
 		"pct_bridgeplus": "Percentages are provisional, from the organizer's Bridge+ results: FFBridge has not published this game yet, and other clubs may still be playing these deals.",
 		"pct_unpublished": "FFBridge has not published percentages for this game yet, so they show as 0. Open the report again once they are published.",
+		"deal_mismatch": "Some of your boards don't match FFBridge's official deals: your club's results on them are far from what the deals allow, as if other hands were played. Double dummy, lead and SuitC figures on those boards are not meaningful, and field rankings leave them out.",
 		"sidebar_title": "FFBridge Postmortem",
 		"language": "Language",
 		"license_label": "FFBridge license number or name",
@@ -232,6 +233,7 @@
 				"hand_expectations_spinner": "Calcul des espérances des mains...",
 				"pct_bridgeplus": "Pourcentages provisoires, issus des résultats Bridge+ de l'organisateur : la FFB n'a pas encore publié cette séance, et d'autres clubs jouent peut-être encore ces donnes.",
 				"pct_unpublished": "La FFB n'a pas encore publié les pourcentages de cette séance : ils valent 0. Rouvrez le rapport une fois qu'ils seront publiés.",
+				"deal_mismatch": "Certaines de vos donnes ne correspondent pas aux donnes officielles de la FFB : les résultats de votre club y sont très loin de ce que permettent ces donnes, comme si d'autres mains avaient été jouées. Les chiffres en double mort, d'entame et SuitC n'y ont pas de sens, et les classements du champ les excluent.",
 				"sidebar_title": "Postmortem FFBridge",
 				"language": "Langue",
 				"license_label": "Numéro de licence ou nom FFBridge",
@@ -686,7 +688,7 @@
 			},
 			"Rankings_Without_Gifts": {
 				"title": "Rank after removing gifted boards",
-				"help": "**Showing rankings of pairs after removing any gifted boards (NS, EW).**",
+				"help": "**Showing rankings of pairs after removing any gifted boards (NS, EW). Results of clubs whose results don't match the official deals are left out.**",
 				"prompts": [
 					{
 						"prompt": "",
@@ -701,7 +703,7 @@
 								"Pct per Round": "@Pct_Per_Round"
 							}
 						],
-						"sql": "SELECT CONCAT(section_name, Pair_Number_NS, '-NS - ', Player_Name_N, ' - ', Player_Name_S) AS Pair_NS, AVG(CASE WHEN Score_NS <= Par_NS OR Score_NS <= EV_Max_NS THEN Pct_NS ELSE NULL END) AS Avg_Pct_NS, COUNT(CASE WHEN Score_NS <= Par_NS OR Score_NS <= EV_Max_NS THEN 1 ELSE NULL END) AS Board_Count, STRING_AGG(CASE WHEN Score_NS > Par_NS AND Score_NS > EV_Max_NS THEN Board END, ', ') AS Gifted_Boards_Removed FROM self GROUP BY Pair_NS ORDER BY Avg_Pct_NS DESC, Board_Count DESC"
+						"sql": "SELECT CONCAT(section_name, Pair_Number_NS, '-NS - ', Player_Name_N, ' - ', Player_Name_S) AS Pair_NS, AVG(CASE WHEN Score_NS <= Par_NS OR Score_NS <= EV_Max_NS THEN Pct_NS ELSE NULL END) AS Avg_Pct_NS, COUNT(CASE WHEN Score_NS <= Par_NS OR Score_NS <= EV_Max_NS THEN 1 ELSE NULL END) AS Board_Count, STRING_AGG(CASE WHEN Score_NS > Par_NS AND Score_NS > EV_Max_NS THEN Board END, ', ') AS Gifted_Boards_Removed FROM self WHERE NOT Deal_Mismatch GROUP BY Pair_NS ORDER BY Avg_Pct_NS DESC, Board_Count DESC"
 					},
 					{
 						"prompt": "",
@@ -716,13 +718,13 @@
 								"Pct per Round": "@Pct_Per_Round"
 							}
 						],
-						"sql": "SELECT CONCAT(section_name, Pair_Number_EW, '-EW - ', Player_Name_E, ' - ', Player_Name_W) AS Pair_EW, AVG(CASE WHEN Score_EW <= Par_EW OR Score_EW <= EV_Max_EW THEN Pct_EW ELSE NULL END) AS Avg_Pct_EW, COUNT(CASE WHEN Score_EW <= Par_EW OR Score_EW <= EV_Max_EW THEN 1 ELSE NULL END) AS Board_Count, STRING_AGG(CASE WHEN Score_EW > Par_EW AND Score_EW > EV_Max_EW THEN Board END, ', ') AS Gifted_Boards_Removed FROM self GROUP BY Pair_EW ORDER BY Avg_Pct_EW DESC, Board_Count DESC"
+						"sql": "SELECT CONCAT(section_name, Pair_Number_EW, '-EW - ', Player_Name_E, ' - ', Player_Name_W) AS Pair_EW, AVG(CASE WHEN Score_EW <= Par_EW OR Score_EW <= EV_Max_EW THEN Pct_EW ELSE NULL END) AS Avg_Pct_EW, COUNT(CASE WHEN Score_EW <= Par_EW OR Score_EW <= EV_Max_EW THEN 1 ELSE NULL END) AS Board_Count, STRING_AGG(CASE WHEN Score_EW > Par_EW AND Score_EW > EV_Max_EW THEN Board END, ', ') AS Gifted_Boards_Removed FROM self WHERE NOT Deal_Mismatch GROUP BY Pair_EW ORDER BY Avg_Pct_EW DESC, Board_Count DESC"
 					}
 				],
 				"i18n": {
 					"fr": {
 						"title": "Classement sans les donnes cadeaux",
-						"help": "**Classement des paires après retrait des donnes cadeaux (NS, EW).**"
+						"help": "**Classement des paires après retrait des donnes cadeaux (NS, EW). Les résultats des clubs qui ne correspondent pas aux donnes officielles sont exclus.**"
 					}
 				}
 			},
@@ -1306,7 +1308,7 @@
 			},
 			"Par_Rankings": {
 				"title": "Rank Pairs by Par Success",
-				"help": "**Ranking pairs (NS, EW) having the most scores greater than or equal to Par.**",
+				"help": "**Ranking pairs (NS, EW) having the most scores greater than or equal to Par. Results of clubs whose results don't match the official deals are left out.**",
 				"prompts": [
 					{
 						"prompt": "",
@@ -1318,7 +1320,7 @@
 								"Boards I beat Par": "@Boards_We_Beat_Par"
 							}
 						],
-						"sql": "SELECT CONCAT(section_name, Pair_Number_NS, '-NS - ', Player_Name_N, ' - ', Player_Name_S) AS Pair_NS, COUNT(Score_NS) AS Count, COUNT(CASE WHEN Score_NS>=Par_NS THEN 1 ELSE NULL END) AS Count_GE, AVG(Pct_NS) AS Pct, STRING_AGG(CASE WHEN Score_NS>Par_NS THEN Board END, ', ') AS Boards_GT, COUNT(CASE WHEN Score_NS=Par_NS THEN 1 ELSE NULL END) AS Count_EQ, STRING_AGG(CASE WHEN Score_NS=Par_NS THEN Board END, ', ') AS Boards_EQ, STRING_AGG(CASE WHEN Score_NS < Par_NS THEN Board END, ', ') AS Boards_LT FROM self GROUP BY Pair_NS ORDER BY Count_GE DESC, Count_EQ"
+						"sql": "SELECT CONCAT(section_name, Pair_Number_NS, '-NS - ', Player_Name_N, ' - ', Player_Name_S) AS Pair_NS, COUNT(Score_NS) AS Count, COUNT(CASE WHEN Score_NS>=Par_NS THEN 1 ELSE NULL END) AS Count_GE, AVG(Pct_NS) AS Pct, STRING_AGG(CASE WHEN Score_NS>Par_NS THEN Board END, ', ') AS Boards_GT, COUNT(CASE WHEN Score_NS=Par_NS THEN 1 ELSE NULL END) AS Count_EQ, STRING_AGG(CASE WHEN Score_NS=Par_NS THEN Board END, ', ') AS Boards_EQ, STRING_AGG(CASE WHEN Score_NS < Par_NS THEN Board END, ', ') AS Boards_LT FROM self WHERE NOT Deal_Mismatch GROUP BY Pair_NS ORDER BY Count_GE DESC, Count_EQ"
 					},
 					{
 						"prompt": "",
@@ -1330,19 +1332,19 @@
 								"Boards I beat Par": "@Boards_We_Beat_Par"
 							}
 						],
-						"sql": "SELECT CONCAT(section_name, Pair_Number_EW, '-EW - ', Player_Name_E, ' - ', Player_Name_W) AS Pair_EW, COUNT(Score_EW) AS Count, COUNT(CASE WHEN Score_EW>=Par_EW THEN 1 ELSE NULL END) AS Count_GE, AVG(Pct_EW) AS Pct, COUNT(CASE WHEN Score_EW=Par_EW THEN 1 ELSE NULL END) AS Count_EQ, STRING_AGG(CASE WHEN Score_EW>Par_EW THEN Board END, ', ') AS Boards_GT, STRING_AGG(CASE WHEN Score_EW=Par_EW THEN Board END, ', ') AS Boards_EQ, STRING_AGG(CASE WHEN Score_EW < Par_EW THEN Board END, ', ') AS Boards_LT FROM self GROUP BY Pair_EW ORDER BY Count_GE DESC, Count_EQ"
+						"sql": "SELECT CONCAT(section_name, Pair_Number_EW, '-EW - ', Player_Name_E, ' - ', Player_Name_W) AS Pair_EW, COUNT(Score_EW) AS Count, COUNT(CASE WHEN Score_EW>=Par_EW THEN 1 ELSE NULL END) AS Count_GE, AVG(Pct_EW) AS Pct, COUNT(CASE WHEN Score_EW=Par_EW THEN 1 ELSE NULL END) AS Count_EQ, STRING_AGG(CASE WHEN Score_EW>Par_EW THEN Board END, ', ') AS Boards_GT, STRING_AGG(CASE WHEN Score_EW=Par_EW THEN Board END, ', ') AS Boards_EQ, STRING_AGG(CASE WHEN Score_EW < Par_EW THEN Board END, ', ') AS Boards_LT FROM self WHERE NOT Deal_Mismatch GROUP BY Pair_EW ORDER BY Count_GE DESC, Count_EQ"
 					}
 				],
 				"i18n": {
 					"fr": {
 						"title": "Classement des paires selon le par",
-						"help": "**Classement des paires (NS, EW) ayant le plus de scores supérieurs ou égaux au par.**"
+						"help": "**Classement des paires (NS, EW) ayant le plus de scores supérieurs ou égaux au par. Les résultats des clubs qui ne correspondent pas aux donnes officielles sont exclus.**"
 					}
 				}
 			},
 			"Declarer_Rankings": {
 				"title": "Rank Declarers by Pct",
-				"help": "**Ranking declarers by average percent who played 4 or more boards.**",
+				"help": "**Ranking declarers by average percent who played 4 or more boards. Results of clubs whose results don't match the official deals are left out.**",
 				"prompts": [
 					{
 						"prompt": "",
@@ -1354,13 +1356,13 @@
 								"Boards I Declared": "@Boards_I_Declared"
 							}
 						],
-						"sql": "SELECT Declarer_Name AS Name, CASE WHEN Declarer_Direction IN ('N', 'S') THEN AVG(Pct_NS) ELSE AVG(Pct_EW) END AS Avg_Pct, COUNT(*) AS Count, Declarer_ID AS Declarer, Declarer_Direction AS Direction, AVG(CAST(Tricks > DD_Tricks AS INT)) AS Pct_GT_DD, AVG(CAST(Tricks = DD_Tricks AS INT)) AS Pct_EQ_DD, AVG(CAST(Score_Declarer > Par_Declarer AS INT)) AS Pct_GT_Par, AVG(CAST(Score_Declarer = Par_Declarer AS INT)) AS Pct_EQ_Par, AVG(CAST(Par_Declarer = DD_Score_Max_Declarer AS INT)) AS Is_Par_Suit, AVG(CAST(Par_Declarer = DD_Score_Declarer AS INT)) AS Is_Par_Contract, SUM(CAST(DD_Score_Declarer = Par_Declarer AND DD_Score_Declarer < 0 AS INT)) AS Sacrifices FROM self WHERE Declarer_Direction IS NOT NULL GROUP BY Declarer_ID, Declarer_Name, Declarer_Direction HAVING COUNT(*) >= 4 ORDER BY Avg_Pct DESC"
+						"sql": "SELECT Declarer_Name AS Name, CASE WHEN Declarer_Direction IN ('N', 'S') THEN AVG(Pct_NS) ELSE AVG(Pct_EW) END AS Avg_Pct, COUNT(*) AS Count, Declarer_ID AS Declarer, Declarer_Direction AS Direction, AVG(CAST(Tricks > DD_Tricks AS INT)) AS Pct_GT_DD, AVG(CAST(Tricks = DD_Tricks AS INT)) AS Pct_EQ_DD, AVG(CAST(Score_Declarer > Par_Declarer AS INT)) AS Pct_GT_Par, AVG(CAST(Score_Declarer = Par_Declarer AS INT)) AS Pct_EQ_Par, AVG(CAST(Par_Declarer = DD_Score_Max_Declarer AS INT)) AS Is_Par_Suit, AVG(CAST(Par_Declarer = DD_Score_Declarer AS INT)) AS Is_Par_Contract, SUM(CAST(DD_Score_Declarer = Par_Declarer AND DD_Score_Declarer < 0 AS INT)) AS Sacrifices FROM self WHERE Declarer_Direction IS NOT NULL AND NOT Deal_Mismatch GROUP BY Declarer_ID, Declarer_Name, Declarer_Direction HAVING COUNT(*) >= 4 ORDER BY Avg_Pct DESC"
 					}
 				],
 				"i18n": {
 					"fr": {
 						"title": "Classement des déclarants par pourcentage",
-						"help": "**Classement des déclarants par pourcentage moyen, parmi ceux qui ont joué au moins 4 donnes.**"
+						"help": "**Classement des déclarants par pourcentage moyen, parmi ceux qui ont joué au moins 4 donnes. Les résultats des clubs qui ne correspondent pas aux donnes officielles sont exclus.**"
 					}
 				}
 			},
@@ -1442,7 +1444,7 @@
 								"Every score": "Show every score on board {Board}."
 							}
 						],
-						"sql": "WITH f AS (SELECT *, AVG(SD_Lead_Cost) OVER (PARTITION BY Board) AS Field_Avg_SD_Lead_Cost, AVG(CAST(Lead_Is_DD_Best AS INT)) OVER (PARTITION BY Board) AS Field_DD_Best_Pct FROM self) SELECT Board, Contract, CASE Direction_OnLead WHEN 'N' THEN Player_Name_N WHEN 'E' THEN Player_Name_E WHEN 'S' THEN Player_Name_S WHEN 'W' THEN Player_Name_W END AS Leader, Lead, ROUND(SD_Lead_Cost::DOUBLE, 2) AS SD_Lead_Cost, SD_Lead_Best_Card, SD_Lead_Rank, ROUND(SD_Lead_Set_Pct::DOUBLE, 2) AS Set_Pct, DD_Lead_Cost, Lead_Is_DD_Best, ROUND(Field_Avg_SD_Lead_Cost, 2) AS Field_Avg_SD_Lead_Cost, ROUND(Field_DD_Best_Pct, 2) AS Field_DD_Best_Pct, Tricks, DD_Tricks, ROUND(Pct_{Pair_Direction}, 4) AS Pct_{Pair_Direction} FROM f WHERE Boards_I_Played = True AND Boards_Opponent_Declared = True ORDER BY SD_Lead_Cost DESC NULLS LAST, DD_Lead_Cost DESC NULLS LAST, Board"
+						"sql": "WITH f AS (SELECT *, AVG(CASE WHEN NOT Deal_Mismatch THEN SD_Lead_Cost END) OVER (PARTITION BY Board) AS Field_Avg_SD_Lead_Cost, AVG(CASE WHEN NOT Deal_Mismatch THEN CAST(Lead_Is_DD_Best AS INT) END) OVER (PARTITION BY Board) AS Field_DD_Best_Pct FROM self) SELECT Board, Contract, CASE Direction_OnLead WHEN 'N' THEN Player_Name_N WHEN 'E' THEN Player_Name_E WHEN 'S' THEN Player_Name_S WHEN 'W' THEN Player_Name_W END AS Leader, Lead, ROUND(SD_Lead_Cost::DOUBLE, 2) AS SD_Lead_Cost, SD_Lead_Best_Card, SD_Lead_Rank, ROUND(SD_Lead_Set_Pct::DOUBLE, 2) AS Set_Pct, DD_Lead_Cost, Lead_Is_DD_Best, ROUND(Field_Avg_SD_Lead_Cost, 2) AS Field_Avg_SD_Lead_Cost, ROUND(Field_DD_Best_Pct, 2) AS Field_DD_Best_Pct, Tricks, DD_Tricks, ROUND(Pct_{Pair_Direction}, 4) AS Pct_{Pair_Direction} FROM f WHERE Boards_I_Played = True AND Boards_Opponent_Declared = True ORDER BY SD_Lead_Cost DESC NULLS LAST, DD_Lead_Cost DESC NULLS LAST, Board"
 					}
 				],
 				"i18n": {
@@ -1473,7 +1475,7 @@
 								"Every score": "Show every score on board {Board}."
 							}
 						],
-						"sql": "WITH f AS (SELECT *, AVG(SD_Lead_Cost) OVER (PARTITION BY Board) AS Field_Avg_SD_Lead_Cost, AVG(CAST(Lead_Is_DD_Best AS INT)) OVER (PARTITION BY Board) AS Field_DD_Best_Pct FROM self) SELECT Board, Contract, CASE Direction_OnLead WHEN 'N' THEN Player_Name_N WHEN 'E' THEN Player_Name_E WHEN 'S' THEN Player_Name_S WHEN 'W' THEN Player_Name_W END AS Leader, Lead, ROUND(SD_Lead_Cost::DOUBLE, 2) AS SD_Lead_Cost, SD_Lead_Best_Card, SD_Lead_Rank, ROUND(SD_Lead_Set_Pct::DOUBLE, 2) AS Set_Pct, DD_Lead_Cost, Lead_Is_DD_Best, ROUND(Field_Avg_SD_Lead_Cost, 2) AS Field_Avg_SD_Lead_Cost, ROUND(Field_DD_Best_Pct, 2) AS Field_DD_Best_Pct, Tricks, DD_Tricks, ROUND(Pct_{Pair_Direction}, 4) AS Pct_{Pair_Direction} FROM f WHERE Boards_I_Played = True AND Boards_Opponent_Declared = True AND ROUND(SD_Lead_Cost::DOUBLE, 2) >= 0.25 ORDER BY SD_Lead_Cost DESC, Board"
+						"sql": "WITH f AS (SELECT *, AVG(CASE WHEN NOT Deal_Mismatch THEN SD_Lead_Cost END) OVER (PARTITION BY Board) AS Field_Avg_SD_Lead_Cost, AVG(CASE WHEN NOT Deal_Mismatch THEN CAST(Lead_Is_DD_Best AS INT) END) OVER (PARTITION BY Board) AS Field_DD_Best_Pct FROM self) SELECT Board, Contract, CASE Direction_OnLead WHEN 'N' THEN Player_Name_N WHEN 'E' THEN Player_Name_E WHEN 'S' THEN Player_Name_S WHEN 'W' THEN Player_Name_W END AS Leader, Lead, ROUND(SD_Lead_Cost::DOUBLE, 2) AS SD_Lead_Cost, SD_Lead_Best_Card, SD_Lead_Rank, ROUND(SD_Lead_Set_Pct::DOUBLE, 2) AS Set_Pct, DD_Lead_Cost, Lead_Is_DD_Best, ROUND(Field_Avg_SD_Lead_Cost, 2) AS Field_Avg_SD_Lead_Cost, ROUND(Field_DD_Best_Pct, 2) AS Field_DD_Best_Pct, Tricks, DD_Tricks, ROUND(Pct_{Pair_Direction}, 4) AS Pct_{Pair_Direction} FROM f WHERE Boards_I_Played = True AND Boards_Opponent_Declared = True AND ROUND(SD_Lead_Cost::DOUBLE, 2) >= 0.25 ORDER BY SD_Lead_Cost DESC, Board"
 					}
 				],
 				"i18n": {
@@ -1540,7 +1542,7 @@
 			},
 			"Lead_Rankings": {
 				"title": "Rank Leaders by Opening Lead Accuracy",
-				"help": "**Ranking players who made 4 or more opening leads by the tricks their leads gave up against the best lead from their own hand (single dummy (SD)), which does not reward guessing the layout. The double dummy (DD) columns compare with the best lead seeing all four hands.**",
+				"help": "**Ranking players who made 4 or more opening leads by the tricks their leads gave up against the best lead from their own hand (single dummy (SD)), which does not reward guessing the layout. The double dummy (DD) columns compare with the best lead seeing all four hands. Results of clubs whose results don't match the official deals are left out.**",
 				"prompts": [
 					{
 						"prompt": "",
@@ -1552,13 +1554,13 @@
 								"Rank Declarers by SuitC": "@Declarer_Rankings_SuitC"
 							}
 						],
-						"sql": "WITH leads AS (SELECT CASE Direction_OnLead WHEN 'N' THEN Player_ID_N WHEN 'E' THEN Player_ID_E WHEN 'S' THEN Player_ID_S WHEN 'W' THEN Player_ID_W END AS Leader_ID, CASE Direction_OnLead WHEN 'N' THEN Player_Name_N WHEN 'E' THEN Player_Name_E WHEN 'S' THEN Player_Name_S WHEN 'W' THEN Player_Name_W END AS Leader, SD_Lead_Is_Best, SD_Lead_Cost, Lead_Is_DD_Best, DD_Lead_Cost FROM self WHERE SD_Lead_Cost IS NOT NULL) SELECT Leader AS Name, COUNT(*) AS Leads, ROUND(AVG(SD_Lead_Cost), 2) AS Avg_SD_Lead_Cost, ROUND(AVG(CAST(SD_Lead_Is_Best AS INT)), 2) AS Pct_SD_Best, ROUND(AVG(DD_Lead_Cost), 2) AS Avg_DD_Lead_Cost, ROUND(AVG(CAST(Lead_Is_DD_Best AS INT)), 2) AS Pct_DD_Best, Leader_ID FROM leads WHERE Leader_ID IS NOT NULL GROUP BY Leader_ID, Leader HAVING COUNT(*) >= 4 ORDER BY Avg_SD_Lead_Cost, Pct_SD_Best DESC, Leads DESC"
+						"sql": "WITH leads AS (SELECT CASE Direction_OnLead WHEN 'N' THEN Player_ID_N WHEN 'E' THEN Player_ID_E WHEN 'S' THEN Player_ID_S WHEN 'W' THEN Player_ID_W END AS Leader_ID, CASE Direction_OnLead WHEN 'N' THEN Player_Name_N WHEN 'E' THEN Player_Name_E WHEN 'S' THEN Player_Name_S WHEN 'W' THEN Player_Name_W END AS Leader, SD_Lead_Is_Best, SD_Lead_Cost, Lead_Is_DD_Best, DD_Lead_Cost FROM self WHERE SD_Lead_Cost IS NOT NULL AND NOT Deal_Mismatch) SELECT Leader AS Name, COUNT(*) AS Leads, ROUND(AVG(SD_Lead_Cost), 2) AS Avg_SD_Lead_Cost, ROUND(AVG(CAST(SD_Lead_Is_Best AS INT)), 2) AS Pct_SD_Best, ROUND(AVG(DD_Lead_Cost), 2) AS Avg_DD_Lead_Cost, ROUND(AVG(CAST(Lead_Is_DD_Best AS INT)), 2) AS Pct_DD_Best, Leader_ID FROM leads WHERE Leader_ID IS NOT NULL GROUP BY Leader_ID, Leader HAVING COUNT(*) >= 4 ORDER BY Avg_SD_Lead_Cost, Pct_SD_Best DESC, Leads DESC"
 					}
 				],
 				"i18n": {
 					"fr": {
 						"title": "Classement des joueurs par précision d'entame",
-						"help": "**Classement des joueurs ayant fait au moins 4 entames, selon les levées perdues par rapport à la meilleure entame vue de leur main (simple mort (SD)), qui ne récompense pas la chance. Les colonnes double mort (DD) comparent avec la meilleure entame en voyant les quatre mains.**"
+						"help": "**Classement des joueurs ayant fait au moins 4 entames, selon les levées perdues par rapport à la meilleure entame vue de leur main (simple mort (SD)), qui ne récompense pas la chance. Les colonnes double mort (DD) comparent avec la meilleure entame en voyant les quatre mains. Les résultats des clubs qui ne correspondent pas aux donnes officielles sont exclus.**"
 					}
 				}
 			},
@@ -1577,7 +1579,7 @@
 								"Leads That Cost Tricks": "@Our_Costly_Leads"
 							}
 						],
-						"sql": "WITH ours AS (SELECT Board, BidSuit, Direction_OnLead, Lead AS Our_Lead FROM self WHERE Boards_I_Played = True AND Boards_Opponent_Declared = True), field AS (SELECT s.Board, s.BidSuit AS Strain, s.Direction_OnLead AS Leader_Seat, s.Lead, s.Lead = o.Our_Lead AS Our_Lead, COUNT(*) AS Tables, ROUND(COUNT(*) / SUM(COUNT(*)) OVER (PARTITION BY s.Board), 2) AS Share, BOOL_AND(s.Lead_Is_DD_Best) AS Is_DD_Best, ROUND(AVG(s.DD_Lead_Cost), 2) AS Avg_DD_Lead_Cost FROM self s JOIN ours o ON s.Board = o.Board AND s.BidSuit = o.BidSuit AND s.Direction_OnLead = o.Direction_OnLead WHERE s.DD_Lead_Cost IS NOT NULL GROUP BY s.Board, s.BidSuit, s.Direction_OnLead, s.Lead, o.Our_Lead) SELECT * FROM field WHERE Our_Lead OR Share >= 0.05 ORDER BY Board, Tables DESC"
+						"sql": "WITH ours AS (SELECT Board, BidSuit, Direction_OnLead, Lead AS Our_Lead FROM self WHERE Boards_I_Played = True AND Boards_Opponent_Declared = True), field AS (SELECT s.Board, s.BidSuit AS Strain, s.Direction_OnLead AS Leader_Seat, s.Lead, s.Lead = o.Our_Lead AS Our_Lead, COUNT(*) AS Tables, ROUND(COUNT(*) / SUM(COUNT(*)) OVER (PARTITION BY s.Board), 2) AS Share, BOOL_AND(s.Lead_Is_DD_Best) AS Is_DD_Best, ROUND(AVG(s.DD_Lead_Cost), 2) AS Avg_DD_Lead_Cost FROM self s JOIN ours o ON s.Board = o.Board AND s.BidSuit = o.BidSuit AND s.Direction_OnLead = o.Direction_OnLead WHERE s.DD_Lead_Cost IS NOT NULL AND NOT s.Deal_Mismatch GROUP BY s.Board, s.BidSuit, s.Direction_OnLead, s.Lead, o.Our_Lead) SELECT * FROM field WHERE Our_Lead OR Share >= 0.05 ORDER BY Board, Tables DESC"
 					}
 				],
 				"i18n": {
@@ -1704,7 +1706,7 @@
 			},
 			"Declarer_Rankings_SuitC": {
 				"title": "Rank Declarers by SuitC",
-				"help": "**Ranking declarers who played 4 or more boards by tricks taken against what a declarer who cannot see the defenders' cards should expect (Avg_vs_SuitC: double dummy (DD) difference plus the SuitC guess allowance).**",
+				"help": "**Ranking declarers who played 4 or more boards by tricks taken against what a declarer who cannot see the defenders' cards should expect (Avg_vs_SuitC: double dummy (DD) difference plus the SuitC guess allowance). Results of clubs whose results don't match the official deals are left out.**",
 				"prompts": [
 					{
 						"prompt": "",
@@ -1716,13 +1718,13 @@
 								"Rank Declarers by Pct": "@Declarer_Rankings"
 							}
 						],
-						"sql": "SELECT Declarer_Name AS Name, COUNT(*) AS Boards, ROUND(AVG(DD_Tricks_Diff_SC), 2) AS Avg_vs_SuitC, ROUND(AVG(Tricks - DD_Tricks), 2) AS Avg_vs_DD, ROUND(AVG(SC_Guess_Declarer), 2) AS Avg_Guess_Tricks, ROUND(AVG(CASE WHEN Declarer_Direction IN ('N', 'S') THEN Pct_NS ELSE Pct_EW END), 2) AS Avg_Pct, Declarer_ID AS Declarer FROM self WHERE SC_Guess_Declarer IS NOT NULL AND Declarer_ID IS NOT NULL GROUP BY Declarer_ID, Declarer_Name HAVING COUNT(*) >= 4 ORDER BY Avg_vs_SuitC DESC"
+						"sql": "SELECT Declarer_Name AS Name, COUNT(*) AS Boards, ROUND(AVG(DD_Tricks_Diff_SC), 2) AS Avg_vs_SuitC, ROUND(AVG(Tricks - DD_Tricks), 2) AS Avg_vs_DD, ROUND(AVG(SC_Guess_Declarer), 2) AS Avg_Guess_Tricks, ROUND(AVG(CASE WHEN Declarer_Direction IN ('N', 'S') THEN Pct_NS ELSE Pct_EW END), 2) AS Avg_Pct, Declarer_ID AS Declarer FROM self WHERE SC_Guess_Declarer IS NOT NULL AND Declarer_ID IS NOT NULL AND NOT Deal_Mismatch GROUP BY Declarer_ID, Declarer_Name HAVING COUNT(*) >= 4 ORDER BY Avg_vs_SuitC DESC"
 					}
 				],
 				"i18n": {
 					"fr": {
 						"title": "Classement des déclarants selon SuitC",
-						"help": "**Classement des déclarants ayant joué au moins 4 donnes, selon les levées faites par rapport à ce qu'un déclarant qui ne voit pas les cartes adverses doit attendre (Avg_vs_SuitC : écart au double mort (DD) plus la marge de devinette SuitC).**"
+						"help": "**Classement des déclarants ayant joué au moins 4 donnes, selon les levées faites par rapport à ce qu'un déclarant qui ne voit pas les cartes adverses doit attendre (Avg_vs_SuitC : écart au double mort (DD) plus la marge de devinette SuitC). Les résultats des clubs qui ne correspondent pas aux donnes officielles sont exclus.**"
 					}
 				}
 			},

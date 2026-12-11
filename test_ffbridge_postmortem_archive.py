@@ -22,6 +22,8 @@ def _session_frame(pair_direction: str = "NS", contract: str = "3NT") -> pl.Data
             "Board": [1, 1],
             "Contract": [contract, "4S"],
             "Declarer_Direction": ["N", "E"],
+            "Tricks": [9, 10],
+            "DD_Tricks": [9, 9],
             "Pct_NS": [0.6, 0.4],
             "Player_ID_N": ["10", "20"],
             "Player_ID_S": ["11", "21"],

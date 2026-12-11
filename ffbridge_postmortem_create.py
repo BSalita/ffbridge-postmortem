@@ -55,6 +55,7 @@ import polars as pl
 
 import ffbridge_bridgeinter_postmortem as bridgeinter
 import ffbridge_bridgeplus_postmortem as bridgeplus
+import ffbridge_deal_check as deal_check
 import ffbridge_postmortem_archive as postmortem_archive
 import ffbridge_postmortem_normalized as postmortem_normalized
 import mlBridge.mlBridgeFFLib as mlBridgeFFLib
@@ -1279,6 +1280,26 @@ def cached_frame_usable(path: pathlib.Path) -> bool:
     return True
 
 
+def read_cached_frame(path: pathlib.Path) -> pl.DataFrame:
+    """A cached postmortem frame with Deal_Mismatch.
+
+    A frame cached before the deal check gets the column computed and is
+    saved again, so augmentation is not repeated for a cheap derived flag.
+    """
+    frame = pl.read_parquet(path)
+    if deal_check.DEAL_MISMATCH_COLUMN in frame.columns:
+        return frame
+    frame = deal_check.add_deal_mismatch(frame)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        frame.write_parquet(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _log(f"{path.name}: added {deal_check.DEAL_MISMATCH_COLUMN}")
+    return frame
+
+
 def lancelot_session_meta(
     player_id: str,
     session_id: Any,
@@ -1529,7 +1550,7 @@ def augment_and_cache_mldf(
     directory = pathlib.Path(cache_dir) if cache_dir is not None else DEFAULT_CACHE_DIR
     cache_file = cache_parquet_path(session_id, player_id, directory)
     if write_cache and not force and cached_frame_usable(cache_file):
-        loaded = pl.read_parquet(cache_file)
+        loaded = read_cached_frame(cache_file)
         _log(f"loaded {cache_file.name}: shape:{loaded.shape} size:{cache_file.stat().st_size}")
         return loaded
 
@@ -1552,6 +1573,7 @@ def augment_and_cache_mldf(
             if sd_lead is not None:
                 sd_lead.flush()  # keep newly solved lead positions
     _elapsed_if_slow(f"augment session {session_id}", t_aug)
+    df = deal_check.add_deal_mismatch(df)
     if pct_source is not None:
         df = df.with_columns(pl.lit(pct_source).alias(PCT_SOURCE_COLUMN))
 
@@ -1608,7 +1630,7 @@ def _create_organizer_postmortem(
     meta = _bridgeplus_meta(resolved, game_entry)
     already_cached = skip_build_if_cached and not force and cached_frame_usable(cache_file)
     if already_cached:
-        frame = pl.read_parquet(cache_file)
+        frame = read_cached_frame(cache_file)
     else:
         built = scrape(
             {**game_entry, "player_id": resolved.lancelot_id},
@@ -1696,7 +1718,7 @@ def create_lancelot_postmortem(
             resolved.lancelot_id, session_id, game_entry, token=token, cache_dir=directory
         )
         archive_result, hierarchical_result = _archive_frame(
-            pl.read_parquet(cache_file),
+            read_cached_frame(cache_file),
             session_id,
             context=_archive_context(meta, game_entry),
             series_id=_entry_archive_context(game_entry).get("series_id"),
@@ -2460,7 +2482,7 @@ def generate_postmortems(
     for entry in sessions:
         path = cache_parquet_path(entry["session_id"], resolved.lancelot_id, directory)
         if not force and cached_frame_usable(path):
-            cached_frame = pl.read_parquet(path)
+            cached_frame = read_cached_frame(path)
             archive_result, hierarchical_result = _archive_frame(
                 cached_frame,
                 entry["session_id"],

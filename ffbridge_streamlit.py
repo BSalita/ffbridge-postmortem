@@ -175,6 +175,7 @@ from mlBridge.mlBridgePostmortemLib import (
     when_connection_free,
 )
 #import mlBridgeEndplayLib
+import ffbridge_deal_check as deal_check
 import ffbridge_postmortem_create as pm_create
 import ffbridge_postmortem_api_client as pm_api
 
@@ -2017,6 +2018,19 @@ def _percentages_notice(df: pl.DataFrame) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _deal_mismatch_notice(df: pl.DataFrame) -> Optional[Tuple[str, str]]:
+    """Report notice (Chrome key, English default) when the player's boards don't fit the official deals."""
+    if deal_check.deal_mismatch_notice(df) is None:
+        return None
+    return (
+        "deal_mismatch",
+        "Some of your boards don't match FFBridge's official deals: your club's results on "
+        "them are far from what the deals allow, as if other hands were played. Double "
+        "dummy, lead and SuitC figures on those boards are not meaningful, and field "
+        "rankings leave them out.",
+    )
+
+
 def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bool:
     """Lancelot branch of change_game_state. Returns True on error, False on success."""
     session_id = _normalize_session_id_arg(session_id)
@@ -2058,10 +2072,12 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
         if listing and listing.get("date"):
             st.session_state.tournament_date = str(listing["date"])[:10]
         df = pm_api.postmortem_dataframe(str(player_id), sid)
-        st.session_state.report_notice = _percentages_notice(df)
         if st.session_state.debug_mode:
             debug_capture_df("Final Dataframe", df, source="ffbridge_postmortem_api")
         st.session_state.df = filter_dataframe(df)
+        st.session_state.report_notice = _percentages_notice(df) or _deal_mismatch_notice(
+            st.session_state.df
+        )
         st.session_state.df_ready = True
         st.session_state.button_title = "Summarize"
         st.session_state.predictions_cached = False
