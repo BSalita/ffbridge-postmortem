@@ -165,6 +165,7 @@ import time
 from mlBridge.mlBridgeAugmentLib import (
     AllAugmentations,
 )
+from mlBridge.mlBridgeShadowLib import render_replay_section
 from mlBridge.mlBridgePostmortemLib import (
     PostmortemBase,
     attach_hand_expectations,
@@ -2766,6 +2767,20 @@ def set_session_self_table(df: pl.DataFrame) -> None:
 
 
 # Legacy function - now handled by the base class
+def render_replay_section_for_session(source: str, pdf_assets: list) -> None:
+    """The replay-robot section for the loaded session: the player's boards from "self" beside Morty's replay."""
+    direction = getattr(st.session_state, "pair_direction", None)
+    player_boards = None
+    if direction in ("NS", "EW"):
+        try:
+            player_boards = when_connection_free(lambda: get_session_duckdb_connection().sql(
+                f"SELECT Board, Contract, Pct_{direction} AS Pct FROM self WHERE Boards_I_Played = True").pl())
+        except Exception as exc:  # the section still shows Morty's own results
+            print(f"replay robots: player boards unavailable: {exc}")
+    render_replay_section(st, source, getattr(st.session_state, "session_id", None), direction, player_boards,
+                          pdf_assets)
+
+
 def get_session_duckdb_connection():
     """Legacy function - use app.get_session_duckdb_connection instead"""
     if 'app' in st.session_state:
@@ -2823,6 +2838,10 @@ class FFBridgeApp(PostmortemBase):
     def __init__(self):
         super().__init__()
         # App-specific initialization
+
+    def render_replay_robots(self, pdf_assets: list) -> None:
+        """Morty AI (replay) on this session, board by board in the player's seats (mlBridgeShadowLib)."""
+        render_replay_section_for_session("ffbridge", pdf_assets)
     
     def main(self):
         """Main application entry point - shows Morty messages on first load."""
