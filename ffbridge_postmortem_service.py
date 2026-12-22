@@ -843,6 +843,15 @@ def run_sql(df: pl.DataFrame, sql: str, meta: Dict[str, Any], limit: Optional[in
     return payload
 
 
+def score_source(
+    df: pl.DataFrame, meta: Dict[str, Any], board: Optional[int] = None, language: str = "en"
+) -> Dict[str, Any]:
+    """Where the pair's score came from, as the app's report section says it (mlBridgeScoreSourceReport)."""
+    from mlBridge.mlBridgeScoreSourceReport import session_payload
+
+    return {"meta": meta, **session_payload(df, meta["pair_direction"], "Boards_I_Played", language, board)}
+
+
 def board_results(
     df: pl.DataFrame,
     meta: Dict[str, Any],

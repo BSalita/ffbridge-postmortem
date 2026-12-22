@@ -34,7 +34,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import io
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.exception_handlers import http_exception_handler
@@ -344,6 +344,18 @@ def postmortem_boards(
             pass
     df, meta = svc.load_postmortem(player_id, session_id)
     return svc.board_results(df, meta, only_my_boards=only_my_boards, columns=cols, limit=limit)
+
+
+@app.get("/postmortems/{player_id}/score-source")
+def postmortem_score_source(
+    player_id: str,
+    session_id: Optional[str] = None,
+    board: Optional[int] = Query(None, ge=1),
+    language: Literal["en", "fr"] = Query("en"),
+) -> dict:
+    """Where the pair's score came from: contract, lie of the cards, opening lead, play."""
+    df, meta = svc.load_postmortem(player_id, session_id)
+    return svc.score_source(df, meta, board=board, language=language)
 
 
 def _session_prediction(
