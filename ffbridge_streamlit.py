@@ -165,6 +165,7 @@ import time
 from mlBridge.mlBridgeAugmentLib import (
     AllAugmentations,
 )
+from mlBridge.mlBridgeScoreSourceReport import columns_to_read, render_score_source_section
 from mlBridge.mlBridgeShadowLib import render_replay_section
 from mlBridge.mlBridgePostmortemLib import (
     PostmortemBase,
@@ -172,6 +173,7 @@ from mlBridge.mlBridgePostmortemLib import (
     chrome_text,
     language_from_accept_language,
     localized_field,
+    report_language,
     sidebar_ai_auctions_link,
     when_connection_free,
 )
@@ -2766,6 +2768,20 @@ def set_session_self_table(df: pl.DataFrame) -> None:
         when_connection_free(lambda: con.unregister("_self_frame"))
 
 
+def render_score_source_for_session(pdf_assets: list) -> None:
+    """Contract, luck, lead or play: where the pair's score came from, board by board and over the session."""
+    frame = None
+    try:
+        con = get_session_duckdb_connection()
+        names = [row[0] for row in when_connection_free(lambda: con.sql("DESCRIBE self").fetchall())]
+        columns = ", ".join(f'"{name}"' for name in columns_to_read(names, "Boards_I_Played"))
+        frame = when_connection_free(lambda: con.sql(f"SELECT {columns} FROM self").pl())
+    except Exception as exc:  # the report goes on without this section
+        print(f"score source: session table unavailable: {exc}")
+    render_score_source_section(st, frame, getattr(st.session_state, "pair_direction", None), "Boards_I_Played",
+                                report_language(), pdf_assets=pdf_assets)
+
+
 # Legacy function - now handled by the base class
 def render_replay_section_for_session(source: str, pdf_assets: list) -> None:
     """The replay-robot section for the loaded session: the player's boards from "self" beside Morty's replay."""
@@ -2838,6 +2854,10 @@ class FFBridgeApp(PostmortemBase):
     def __init__(self):
         super().__init__()
         # App-specific initialization
+
+    def render_score_source(self, pdf_assets: list) -> None:
+        """Where the pair's score came from (mlBridgeScoreSourceReport)."""
+        render_score_source_for_session(pdf_assets)
 
     def render_replay_robots(self, pdf_assets: list) -> None:
         """Morty AI (replay) on this session, board by board in the player's seats (mlBridgeShadowLib)."""
