@@ -167,6 +167,7 @@ from mlBridge.mlBridgeAugmentLib import (
 )
 from mlBridge.mlBridgeScoreSourceReport import columns_to_read, render_score_source_section
 from mlBridge.mlBridgeShadowLib import render_replay_section
+from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit
 from mlBridge.mlBridgePostmortemLib import (
     PostmortemBase,
     attach_hand_expectations,
@@ -2806,7 +2807,8 @@ def render_replay_section_for_session(source: str, pdf_assets: list) -> None:
 
 # Visitors type SQL on this page, so it works on the session's own tables only: DuckDB opens no file, no other
 # database and no extension, and SQL can't change the settings back.
-SESSION_DUCKDB_CONFIG = {'enable_external_access': 'false', 'lock_configuration': 'true'}
+SESSION_DUCKDB_CONFIG = {'enable_external_access': 'false', 'lock_configuration': 'true',
+                         'memory_limit': DEFAULT_SQL_MEMORY_LIMIT}
 
 
 def get_session_duckdb_connection():
@@ -2872,6 +2874,11 @@ class FFBridgeApp(PostmortemBase):
         if st.session_state.get('db_connection') is None:
             st.session_state.db_connection = duckdb.connect(config=SESSION_DUCKDB_CONFIG)
         return st.session_state.db_connection
+
+    def chat_input_on_submit(self):
+        """The visitor's SQL, stopped after the statistics apps' time limit."""
+        with sql_time_limit(self.get_session_duckdb_connection(), time.monotonic()):
+            super().chat_input_on_submit()
 
     def render_score_source(self, pdf_assets: list) -> None:
         """Where the pair's score came from (mlBridgeScoreSourceReport)."""

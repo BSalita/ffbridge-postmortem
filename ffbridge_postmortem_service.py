@@ -20,7 +20,6 @@ import threading
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-import duckdb
 import polars as pl
 
 import ffbridge_deal_check as deal_check
@@ -28,6 +27,7 @@ import ffbridge_postmortem_archive as archive
 import ffbridge_postmortem_create as create
 import ffbridge_postmortem_normalized as normalized
 import ffbridge_player_game_service as player_games
+from mlBridge.mlBridgeApiCommon import run_duckdb_sql     # ffbridge_postmortem_create puts mlBridge on the path
 
 _APP_DIR = pathlib.Path(__file__).resolve().parent
 CACHE_DIR = pathlib.Path(os.environ.get("FFBRIDGE_POSTMORTEM_CACHE_DIR", str(_APP_DIR / "cache")))
@@ -39,7 +39,6 @@ CON_REGISTER_NAME = "self"
 # and self made the service prefix a second FROM self and fail).
 _READS_SELF = re.compile(r'\bfrom\s+"?' + re.escape(CON_REGISTER_NAME) + r'"?(?![\w])', re.IGNORECASE)
 
-DUCKDB_THREADS = 8
 DEFAULT_SQL_ROW_LIMIT = 500
 MAX_SQL_ROW_LIMIT = 2000
 MAX_SCHEMA_COLUMNS = 1000
@@ -826,15 +825,8 @@ def run_sql(df: pl.DataFrame, sql: str, meta: Dict[str, Any], limit: Optional[in
         df, prediction_info = session_predictions.cached_session_predictions(
             df, meta.get("session_id"), CACHE_DIR
         )
-    # external access off: only the registered dataframe is queryable.
-    con = duckdb.connect(
-        config={"enable_external_access": "false", "threads": DUCKDB_THREADS}
-    )
-    try:
-        con.register(CON_REGISTER_NAME, df)
-        result = polars_result(con.execute(sql))
-    finally:
-        con.close()
+    # One SELECT that reads only this dataframe, with the statistics apps' limits on time, memory and rows.
+    result = run_duckdb_sql(sql, lambda con: con.register(CON_REGISTER_NAME, df), limit=limit)
     payload = sql_result_payload(result, sql, limit)
     if prediction_info and prediction_info.get("warning"):
         payload["warning"] = prediction_info["warning"]
