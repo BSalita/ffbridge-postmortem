@@ -309,6 +309,16 @@ def _read_parquet_cached(path: pathlib.Path) -> pl.DataFrame:
     return df
 
 
+def imp_notice(frame: pl.DataFrame) -> Optional[str]:
+    """English notice for a game whose percentages are empty because it is scored in IMPs."""
+    if "Pct_NS" not in frame.columns or not frame["Pct_NS"].is_null().all():
+        return None
+    return (
+        "This game is scored in IMPs, so it has no percentages. "
+        "The columns that depend on them are empty."
+    )
+
+
 class PlayerNotInCopy(ValueError):
     """This copy of a session has no result of the requested player."""
 
@@ -462,13 +472,14 @@ def _load_hierarchical_postmortem(
         )
     _require_final_archive_copy(frame, session_id, "Hierarchical archive")
     # An archive not yet migrated with migrate_ffbridge_deal_mismatch.py lacks the flag.
-    frame = deal_check.ensure_deal_mismatch(frame)
+    frame = create.without_imp_percentages(deal_check.ensure_deal_mismatch(frame))
     frame, meta = personalize(frame, str(player_id), session_id)
     frame = archive.restore_pair_direction(frame, meta["pair_direction"])
     frame = attach_opening_lead(frame, str(session_id))
     meta.update(
         {
             "deal_mismatch_notice": deal_check.deal_mismatch_notice(frame),
+            "imp_notice": imp_notice(frame),
             "session_id": str(session_id),
             "cache_file": None,
             "data_source": "hierarchical_archive",
@@ -511,7 +522,7 @@ def load_session_for_predictions(session_id: str) -> Tuple[pl.DataFrame, Dict[st
     if frame.is_empty():
         raise FileNotFoundError(f"Hierarchical archive has no rows for session {sid}")
     _require_final_archive_copy(frame, sid, "Hierarchical archive")
-    frame = deal_check.ensure_deal_mismatch(frame)
+    frame = create.without_imp_percentages(deal_check.ensure_deal_mismatch(frame))
     game_date = None
     if "Date" in frame.columns:
         raw_date = frame["Date"].drop_nulls()
@@ -764,7 +775,7 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
         path = _rebuilt_cache_file(player_id, str(session_id))
         is_archive, cache_player_id = False, _parse_cache_filename(path.name)["player_id"]
         df = _read_parquet_cached(path)
-    df, meta = personalize(df, player_id)
+    df, meta = personalize(create.without_imp_percentages(df), player_id)
     meta["player_id"] = requested_id
     if is_archive:
         df = archive.restore_pair_direction(df, meta["pair_direction"])
@@ -783,6 +794,7 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     meta["requested_id"] = requested_id
     meta["cache_player_id"] = cache_player_id
     meta["deal_mismatch_notice"] = deal_check.deal_mismatch_notice(df)
+    meta["imp_notice"] = imp_notice(df)
     df = attach_opening_lead(df, resolved_session_id)
     return df, meta
 
@@ -869,6 +881,8 @@ def run_sql(df: pl.DataFrame, sql: str, meta: Dict[str, Any], limit: Optional[in
         payload["warning"] = prediction_info["warning"]
     if meta.get("deal_mismatch_notice"):
         payload["deal_warning"] = meta["deal_mismatch_notice"]
+    if meta.get("imp_notice"):
+        payload["score_warning"] = meta["imp_notice"]
     return payload
 
 
@@ -1046,6 +1060,8 @@ def hierarchical_board_results(
         "Declarer_Direction",
         "Contract",
         "Date",
+        "Pct_NS",
+        "Pct_EW",
     ]
     selected = list(dict.fromkeys([*wanted, *context_columns]))
     frame = normalized.normalized_player_report(
@@ -1055,11 +1071,12 @@ def hierarchical_board_results(
         columns=selected,
         only_player_rows=only_my_boards,
     )
-    frame, meta = personalize(frame, str(player_id), session_id)
+    frame, meta = personalize(create.without_imp_percentages(frame), str(player_id), session_id)
     frame = archive.restore_pair_direction(frame, meta["pair_direction"])
     frame = attach_opening_lead(frame, str(session_id))
     meta.update(
         {
+            "imp_notice": imp_notice(frame),
             "session_id": str(session_id),
             "data_source": "hierarchical_archive",
             "requested_id": str(player_id),
@@ -1113,7 +1130,7 @@ def archive_rows(
             "The FFBridge postmortem analytics dataset has not been compacted"
         )
     requested = columns or BOARD_SUMMARY_COLUMNS
-    mandatory = ["Date", "session_id"]
+    mandatory = ["Date", "session_id", "Pct_NS", "Pct_EW"]
     if player_id is not None:
         mandatory.extend(f"Player_ID_{seat}" for seat in "NESW")
     wanted = list(dict.fromkeys([*requested, *mandatory]))
@@ -1160,11 +1177,11 @@ def archive_rows(
                 )
             )
         )
-    result = query.select(
-        [column for column in requested if column in query.collect_schema()]
-    ).limit(limit + 1).collect(engine="streaming")
+    result = query.limit(limit + 1).collect(engine="streaming")
     truncated = result.height > limit
-    result = result.head(limit)
+    result = create.without_imp_percentages(result.head(limit)).select(
+        column for column in requested if column in result.columns
+    )
     return {
         "columns": result.columns,
         "rows": result.to_dicts(),

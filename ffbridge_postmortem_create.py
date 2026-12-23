@@ -329,6 +329,33 @@ def unarchivable_reason(frame: pl.DataFrame) -> Optional[str]:
     return None
 
 
+# Columns made from the field in which FFBridge sends percentages, or IMPs.
+FFBRIDGE_SCORE_COLUMNS = (
+    "Pct_NS", "Pct_EW", "MP_NS", "MP_EW", "Declarer_Pct",
+    "DD_Pct_Max_Diff_NS", "DD_Pct_Max_Diff_EW", "EV_Pct_Max_Diff_NS", "EV_Pct_Max_Diff_EW",
+)
+
+
+def without_imp_percentages(frame: pl.DataFrame) -> pl.DataFrame:
+    """``frame`` with empty percentages for every session scored in IMPs.
+
+    FFBridge's label for the scoring is wrong or missing for some sessions. The
+    scores show it: North-South and East-West add up to 1 in percentages and to
+    about 0 in IMPs. Boards with 0 for both are not published yet, or average.
+    """
+    present = [column for column in FFBRIDGE_SCORE_COLUMNS if column in frame.columns]
+    if not {"Pct_NS", "Pct_EW"} <= set(present):
+        return frame
+    ns, ew = (pl.col(column).cast(pl.Float64) for column in ("Pct_NS", "Pct_EW"))
+    total = pl.when((ns != 0) | (ew != 0)).then(ns + ew).mean()
+    if "session_id" in frame.columns:
+        total = total.over("session_id")
+    in_imps = frame.select((total < 0.5).fill_null(False).alias("in_imps"))["in_imps"]
+    if not in_imps.any():
+        return frame
+    return frame.with_columns(pl.when(~in_imps).then(pl.col(column)).alias(column) for column in present)
+
+
 def _better_archived_copy(
     frame: pl.DataFrame, session_id: Any, built_at: Optional[float]
 ) -> Optional[str]:

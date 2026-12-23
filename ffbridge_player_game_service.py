@@ -489,6 +489,7 @@ def _session_club_context(session_id: str, club_code: str) -> Dict[str, Any]:
         f"competitions/sessions/{session_id}",
         params={"context[]": ["result_status", "result_data"]},
     )
+    scoring = {"scoring": session.get("rankingScoringType")}
     for group_session in session.get("groupSessions") or []:
         group = group_session.get("group") or {}
         organization = (
@@ -498,6 +499,7 @@ def _session_club_context(session_id: str, club_code: str) -> Dict[str, Any]:
         if str(organization.get("ffbCode") or "") != club_code:
             continue
         return {
+            **scoring,
             "group_id": (
                 str(group["id"]) if group.get("id") is not None else None
             ),
@@ -507,7 +509,7 @@ def _session_club_context(session_id: str, club_code: str) -> Dict[str, Any]:
             "raw_date": group_session.get("date"),
             "moment": group_session.get("moment"),
         }
-    return {}
+    return scoring
 
 
 def _game(
@@ -541,6 +543,7 @@ def _game(
     target_seat = seats[target_index]
     partner_seat = seats[1 - target_index]
     local_position = _local_rank(local_rows, team.get("id"))
+    in_imps = candidate.get("scoring") == "imp"
     raw_date = str(candidate.get("raw_date") or "")
     moment = _MOMENTS.get(str(candidate.get("moment") or "").upper())
     if moment is None and "T" in raw_date:
@@ -571,7 +574,8 @@ def _game(
         "player_seat": target_seat,
         "partner_name": _person_name(partner),
         "partner_seat": partner_seat,
-        "percentage": ranking.get("sessionScore"),
+        "percentage": None if in_imps else ranking.get("sessionScore"),
+        "imps": ranking.get("sessionScore") if in_imps else None,
         "scope": candidate.get("scope"),
         "results_url": (
             f"https://www.ffbridge.fr/competitions/results/groups/"
@@ -610,7 +614,7 @@ def format_game_summary(game: Dict[str, Any]) -> str:
         f"{finish} {ranks}",
         section_table,
         partnership,
-        f"{_percentage(game['percentage'])} %",
+        f"{_percentage(game['percentage'])} %" if game["imps"] is None else f"{_percentage(game['imps'])} IMP",
     ]
     return " — ".join(str(part) for part in parts[:2]) + " — " + " · ".join(
         str(part) for part in parts[2:] if part
@@ -698,6 +702,7 @@ def _game_from_index_row(row: Dict[str, Any], display_name: str) -> Dict[str, An
         "partner_name": None,
         "partner_seat": None,
         "percentage": None,
+        "imps": None,
         "scope": "simultaneous_index",
         "results_url": None,
     }

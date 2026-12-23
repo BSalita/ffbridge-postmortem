@@ -1979,6 +1979,12 @@ def _percentages_notice(df: pl.DataFrame) -> Optional[Tuple[str, str]]:
             "Percentages are provisional, from the organizer's Bridge+ results: FFBridge has not "
             "published this game yet, and other clubs may still be playing these deals.",
         )
+    if df["Pct_NS"].is_null().all():
+        return (
+            "imp_scored",
+            "This game is scored in IMPs, so it has no percentages. The columns that depend on "
+            "them are empty.",
+        )
     if df["Pct_NS"].cast(pl.Float64, strict=False).fill_null(0.0).eq(0.0).all():
         return (
             "pct_unpublished",

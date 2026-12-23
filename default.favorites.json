@@ -163,6 +163,7 @@
 		"hand_expectations_spinner": "Calculating hand expectations...",
 		"pct_bridgeplus": "Percentages are provisional, from the organizer's Bridge+ results: FFBridge has not published this game yet, and other clubs may still be playing these deals.",
 		"pct_unpublished": "FFBridge has not published percentages for this game yet, so they show as 0. Open the report again once they are published.",
+		"imp_scored": "This game is scored in IMPs, so it has no percentages. The columns that depend on them are empty.",
 		"deal_mismatch": "Some of your boards don't match FFBridge's official deals: your club's results on them are far from what the deals allow, as if other hands were played. Double dummy, lead and SuitC figures on those boards are not meaningful, and field rankings leave them out.",
 		"sidebar_title": "FFBridge Postmortem",
 		"language": "Language",
@@ -242,6 +243,7 @@
 				"hand_expectations_spinner": "Calcul des espérances des mains...",
 				"pct_bridgeplus": "Pourcentages provisoires, issus des résultats Bridge+ de l'organisateur : la FFB n'a pas encore publié cette séance, et d'autres clubs jouent peut-être encore ces donnes.",
 				"pct_unpublished": "La FFB n'a pas encore publié les pourcentages de cette séance : ils valent 0. Rouvrez le rapport une fois qu'ils seront publiés.",
+				"imp_scored": "Cette séance est marquée en IMP : elle n'a pas de pourcentages, et les colonnes qui en dépendent sont vides.",
 				"deal_mismatch": "Certaines de vos donnes ne correspondent pas aux donnes officielles de la FFB : les résultats de votre club y sont très loin de ce que permettent ces donnes, comme si d'autres mains avaient été jouées. Les chiffres en double mort, d'entame et SuitC n'y ont pas de sens, et les classements du champ les excluent.",
 				"sidebar_title": "Postmortem FFBridge",
 				"language": "Langue",
@@ -1377,7 +1379,7 @@
 								"Rank after removing gifted boards": "@Rankings_Without_Gifts"
 							}
 						],
-						"sql": "WITH p AS (SELECT section_name, Pair_Number_{Pair_Direction} AS Pair, AVG(Pct_{Pair_Direction}) AS Avg_Pct, BOOL_OR(Boards_We_Played) AS Us FROM self WHERE Pct_{Pair_Direction} IS NOT NULL GROUP BY section_name, Pair_Number_{Pair_Direction}, Pair_Names_{Pair_Direction}), o AS (SELECT Board, Pct_{Pair_Direction} AS Pct, ROW_NUMBER() OVER (ORDER BY Pct_{Pair_Direction}, Board) AS Low, ROW_NUMBER() OVER (ORDER BY Pct_{Pair_Direction} DESC, Board) AS High FROM self WHERE Boards_We_Played = True AND Pct_{Pair_Direction} IS NOT NULL), s AS (SELECT 1 AS Ord, 'Actual' AS Scenario, AVG(Pct) AS Avg_Pct, NULL AS Boards_Changed FROM o UNION ALL SELECT 2, 'Worst board scored 50%', AVG(CASE WHEN Low <= 1 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN Low <= 1 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY Low) FROM o UNION ALL SELECT 3, 'Three worst boards scored 50%', AVG(CASE WHEN Low <= 3 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN Low <= 3 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY Low) FROM o UNION ALL SELECT 4, 'Three best boards scored 50%', AVG(CASE WHEN High <= 3 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN High <= 3 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY High) FROM o) SELECT s.Scenario, ROUND(s.Avg_Pct, 4) AS Avg_Pct_{Pair_Direction}, 1 + (SELECT COUNT(*) FROM p WHERE NOT p.Us AND p.Avg_Pct > s.Avg_Pct) AS Rank_{Pair_Direction}, (SELECT COUNT(*) FROM p) AS Pairs_{Pair_Direction}, s.Boards_Changed FROM s ORDER BY s.Ord"
+						"sql": "WITH p AS (SELECT section_name, Pair_Number_{Pair_Direction} AS Pair, AVG(Pct_{Pair_Direction}) AS Avg_Pct, BOOL_OR(Boards_We_Played) AS Us FROM self WHERE Pct_{Pair_Direction} IS NOT NULL GROUP BY section_name, Pair_Number_{Pair_Direction}, Pair_Names_{Pair_Direction}), o AS (SELECT Board, Pct_{Pair_Direction} AS Pct, ROW_NUMBER() OVER (ORDER BY Pct_{Pair_Direction}, Board) AS Low, ROW_NUMBER() OVER (ORDER BY Pct_{Pair_Direction} DESC, Board) AS High FROM self WHERE Boards_We_Played = True AND Pct_{Pair_Direction} IS NOT NULL), s AS (SELECT 1 AS Ord, 'Actual' AS Scenario, AVG(Pct) AS Avg_Pct, NULL AS Boards_Changed FROM o UNION ALL SELECT 2, 'Worst board scored 50%', AVG(CASE WHEN Low <= 1 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN Low <= 1 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY Low) FROM o UNION ALL SELECT 3, 'Three worst boards scored 50%', AVG(CASE WHEN Low <= 3 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN Low <= 3 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY Low) FROM o UNION ALL SELECT 4, 'Three best boards scored 50%', AVG(CASE WHEN High <= 3 THEN 0.5 ELSE Pct END), STRING_AGG(CASE WHEN High <= 3 THEN CAST(Board AS VARCHAR) END, ', ' ORDER BY High) FROM o) SELECT s.Scenario, ROUND(s.Avg_Pct, 4) AS Avg_Pct_{Pair_Direction}, 1 + (SELECT COUNT(*) FROM p WHERE NOT p.Us AND p.Avg_Pct > s.Avg_Pct) AS Rank_{Pair_Direction}, (SELECT COUNT(*) FROM p) AS Pairs_{Pair_Direction}, s.Boards_Changed FROM s WHERE s.Avg_Pct IS NOT NULL ORDER BY s.Ord"
 					}
 				],
 				"i18n": {
