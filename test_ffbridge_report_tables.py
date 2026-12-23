@@ -83,6 +83,35 @@ class ReportTableTests(unittest.TestCase):
         self._show(page.FFBridgeApp.ShowDataFrameTable, QUERIES[1])
         self.assertFalse([query for query in self.asked if "DESCRIBE" in query.upper()])
 
+    def test_a_report_s_queries_run_once_for_a_game(self):
+        show = page.FFBridgeApp.ShowDataFrameTable
+        self._table()
+        self.state.df = object()
+        first = self._show(show, QUERIES[1])
+        self.asked.clear()
+        self.assertEqual(self._show(show, QUERIES[1], key="sql_query_7")[0], first[0])
+        self.assertEqual(self.asked, [])
+        for change in ({"df": object()}, {"hand_expectations_request": ("deals", 40)}):
+            self.asked.clear()
+            self.state.update(change)
+            self._show(show, QUERIES[1])
+            self.assertEqual(len(self.asked), 2, change)
+
+    def test_another_game_shows_its_own_results(self):
+        show = page.FFBridgeApp.ShowDataFrameTable
+        for pct in (0.6, 0.9):
+            self._table(pct)
+            self.state.df = object()
+            self.assertEqual(self._show(show, QUERIES[1])[0]["Pct_NS"], [pct, 0.7])
+
+    def test_a_visitor_s_own_query_runs_every_time(self):
+        self._table()
+        self.state.df = object()
+        for _ in range(2):
+            self.asked.clear()
+            self._show(page.FFBridgeApp.ShowDataFrameTable, QUERIES[0], key="user_query_main_doit_0")
+            self.assertEqual(len(self.asked), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

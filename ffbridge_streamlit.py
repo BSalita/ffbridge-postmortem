@@ -2885,11 +2885,20 @@ class FFBridgeApp(PostmortemBase):
             unsafe_allow_html=True,
         )
     
+    def _report_results(self) -> dict:
+        """Results of the report's queries by query text, until the page has another game or other hand expectations."""
+        source = st.session_state.get('df'), st.session_state.get('hand_expectations_request')
+        kept = st.session_state.get('report_results')
+        if kept is None or kept[0] is not source[0] or kept[1] != source[1]:
+            kept = st.session_state.report_results = (*source, {})
+        return kept[2]
+
     def ShowDataFrameTable(self, df, key, query='SELECT * FROM self', show_sql_query=True, height_rows=4,
                            hourglass_on_row_click=False):
         """The shared class's method, with a cheaper check that the session's table exists.
 
         The shared one lists all ~6,800 columns before each of the ~40 queries of a report.
+        The report's own queries (key sql_query_*) run once for a game, not again at every click.
         """
         if show_sql_query and st.session_state.show_sql_query:
             st.text(f"SQL Query: {query}")
@@ -2897,14 +2906,17 @@ class FFBridgeApp(PostmortemBase):
             query = query.replace('FROM self', 'FROM "self"').replace('from self', 'FROM "self"')
         if 'from "self"' not in query.lower() and not query_reads_own_table(query):
             query = 'FROM "self" ' + query
+        results = self._report_results() if key.startswith('sql_query_') else {}
         try:
-            con = self.get_session_duckdb_connection()
-            try:
-                when_connection_free(lambda: con.execute('SELECT 1 FROM "self" LIMIT 0').fetchall())
-            except Exception:
-                st.info("Data is loading... Please wait for processing to complete.")
-                return None
-            result_df = cast_numeric_display_columns(when_connection_free(lambda: con.sql(query).pl()))
+            if query not in results:
+                con = self.get_session_duckdb_connection()
+                try:
+                    when_connection_free(lambda: con.execute('SELECT 1 FROM "self" LIMIT 0').fetchall())
+                except Exception:
+                    st.info("Data is loading... Please wait for processing to complete.")
+                    return None
+                results[query] = cast_numeric_display_columns(when_connection_free(lambda: con.sql(query).pl()))
+            result_df = results[query]
             st.text(f"Result is a dataframe of {len(result_df)} rows.")
             streamlitlib.ShowDataFrameTable(
                 result_df, key, height_rows=height_rows, hourglass_on_row_click=hourglass_on_row_click
