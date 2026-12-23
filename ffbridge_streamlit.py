@@ -767,8 +767,15 @@ org_id_on_change = generic_input_on_change
 player_license_number_on_change = generic_input_on_change
 
 
+def can_clear_cache() -> bool:
+    """Only on a developer's own PC: all visitors, the API and the chatbot tools share the cache folder."""
+    return 'development' in os.getenv('STREAMLIT_ENV', '').split(',')
+
+
 def clear_cache() -> None:
     """Clear all cache files in the cache directory"""
+    if not can_clear_cache():
+        return
     cache_dir = pathlib.Path(st.session_state.cache_dir)
     if cache_dir.exists():
         cleared_count = 0
@@ -3424,7 +3431,7 @@ class FFBridgeApp(PostmortemBase):
                 key='single_dummy_sample_count_number_input'
             )
 
-            if st.button('Clear Cache', help='Clear cached files'):
+            if can_clear_cache() and st.button('Clear Cache', help='Clear cached files'):
                 clear_cache()
 
             if st.session_state.debug_favorites is not None:
