@@ -859,6 +859,39 @@ def _mapped_expr(
     return expression.alias(column)
 
 
+def _read_session_table(
+    files: Sequence[pathlib.Path],
+    session_id: str,
+    keys: Sequence[str],
+    columns: Sequence[str],
+    mapping: Mapping[str, Mapping[str, str | None]],
+    engine: str,
+) -> pl.DataFrame:
+    """One session's keys and mapped columns from the board or the result files.
+
+    Each stored struct is unnested once. One expression per column, about
+    6,800 of them, takes ten times as long.
+    """
+    stored: dict[str, dict[str | None, str]] = {}
+    for column in columns:
+        entry = mapping[column]
+        stored.setdefault(str(entry["storage_column"]), {})[entry["field"]] = column
+    frame = (
+        pl.scan_parquet(files)
+        .filter(pl.col("session_id") == session_id)
+        .select(*keys, *stored)
+        .collect(engine=engine)
+    )
+    series = [frame[key] for key in keys]
+    for storage, fields in stored.items():
+        if None in fields:
+            series.append(frame[storage].alias(fields[None]))
+        else:
+            unnested = frame[storage].struct.unnest()
+            series.extend(unnested[field].alias(column) for field, column in fields.items())
+    return pl.DataFrame(series)
+
+
 def _table_files(output_dir: pathlib.Path, table: str) -> list[pathlib.Path]:
     output = pathlib.Path(output_dir)
     direct = output / f"{table}.parquet"
@@ -912,29 +945,11 @@ def normalized_player_report(
         if column not in KEY_COLUMNS and mapping[column]["table"] == "boards"
     ]
 
-    result_storage = list(
-        dict.fromkeys(
-            str(mapping[column]["storage_column"]) for column in result_columns
-        )
-    )
-    results = (
-        pl.scan_parquet(results_files)
-        .filter(pl.col("session_id") == str(session_id))
-        .select(
-            "session_id",
-            "Board",
-            "_result_row_id",
-            *result_storage,
-        )
-        .select(
-            "session_id",
-            "Board",
-            "_result_row_id",
-            *[_mapped_expr(mapping, column) for column in result_columns],
-        )
+    result = _read_session_table(
+        results_files, str(session_id), (*KEY_COLUMNS, "_result_row_id"), result_columns, mapping, engine
     )
     if only_player_rows:
-        results = results.filter(
+        result = result.filter(
             pl.any_horizontal(
                 *[
                     pl.col(column).cast(pl.String).is_in(list(player_ids))
@@ -943,35 +958,12 @@ def normalized_player_report(
             )
         )
     if board_columns:
-        board_storage = list(
-            dict.fromkeys(
-                str(mapping[column]["storage_column"]) for column in board_columns
-            )
+        boards = _read_session_table(
+            boards_files, str(session_id), KEY_COLUMNS, board_columns, mapping, engine
         )
-        boards = (
-            pl.scan_parquet(boards_files)
-            .filter(pl.col("session_id") == str(session_id))
-            .select("session_id", "Board", *board_storage)
-            .select(
-                "session_id",
-                "Board",
-                *[_mapped_expr(mapping, column) for column in board_columns],
-            )
-        )
-        result = results.join(
-            boards,
-            on=["session_id", "Board"],
-            how="left",
-            validate="m:1",
-        )
-    else:
-        result = results
+        result = result.join(boards, on=KEY_COLUMNS, how="left", validate="m:1")
     output_columns = list(dict.fromkeys(["Board", *selected_columns]))
-    return (
-        result.sort("_result_row_id")
-        .select(*output_columns)
-        .collect(engine=engine)
-    )
+    return result.sort("_result_row_id").select(*output_columns)
 
 
 # Inputs a lead scorer needs, one row per stored result.

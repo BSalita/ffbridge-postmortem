@@ -671,6 +671,31 @@ class HierarchicalOpeningLeadTests(unittest.TestCase):
                     service.load_postmortem("10", "100")
 
 
+class ReadSessionTests(unittest.TestCase):
+    def test_a_result_without_its_deal_stays_and_a_deal_twice_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            production = HierarchicalOpeningLeadTests._production(self, tmp, _lead_frame())
+            normalized.write_hierarchical_session(
+                _lead_frame(), session_id="100", revision="r1", output_dir=production
+            )
+            path = production / normalized.latest_hierarchical_manifest(production)["boards_path"][0]
+            boards = pl.read_parquet(path)
+
+            def report():
+                return normalized.normalized_player_report(
+                    production, session_id="100", player_ids=["10"], columns=["Board", "Contract", "PBN"]
+                )
+
+            whole = report()
+            self.assertEqual(whole["PBN"].null_count(), 0)
+            boards.slice(1).write_parquet(path)
+            self.assertEqual(report()["Contract"].to_list(), whole["Contract"].to_list())
+            self.assertEqual(report()["PBN"].to_list(), [None, None])
+            pl.concat([boards, boards.head(1)]).write_parquet(path)
+            with self.assertRaises(pl.exceptions.ComputeError):
+                report()
+
+
 class HierarchicalMigrationTests(unittest.TestCase):
     def test_migration_adds_lead_columns_and_rejects_old_reads(self):
         with tempfile.TemporaryDirectory() as tmp:
