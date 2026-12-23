@@ -47,13 +47,10 @@ class PlayerGameSummaryTests(unittest.TestCase):
             )
         }
 
+        # The club code is first tried as the number of a group, which it is not.
         with (
             patch.object(games, "_club_catalog", return_value=catalog),
-            patch.object(
-                games,
-                "_direct_group",
-                side_effect=lambda group_id: details[group_id],
-            ),
+            patch.object(games, "_direct_group", side_effect=details.get),
         ):
             result = games.resolve_clubs(["5802079"])
 
