@@ -60,7 +60,7 @@ import ffbridge_postmortem_archive as postmortem_archive
 import ffbridge_postmortem_normalized as postmortem_normalized
 import mlBridge.mlBridgeFFLib as mlBridgeFFLib
 import mlBridge.mlBridgeFFIndexLib as mlBridgeFFIndexLib
-from mlBridge.mlBridgeAugmentLib import AllAugmentations
+from mlBridge.mlBridgeAugmentLib import AllAugmentations, AllHandRecordAugmentations
 
 DEFAULT_CACHE_DIR = pathlib.Path(
     os.environ.get("FFBRIDGE_POSTMORTEM_CACHE_DIR", str(_APP_DIR / "cache"))
@@ -1602,6 +1602,35 @@ def reduce_mldf_for_augment(df: pl.DataFrame) -> pl.DataFrame:
     return df.select(CORE_MLDF_COLUMNS)
 
 
+def archived_deals(mldf: pl.DataFrame, session_id: Any, sd_productions: int) -> Optional[pl.DataFrame]:
+    """The deals of ``mldf`` that are solved (double dummy, par, simulated tricks) in the game's newest archived copy.
+
+    They are a hand-records cache for ``augment_and_cache_mldf``. A deal is found
+    by its cards, dealer and vulnerability: one that FFBridge has corrected since
+    is solved again. So are deals simulated with another number of samples.
+    """
+    root = postmortem_normalized.resolve_hierarchical_dir()
+    stored = postmortem_normalized.newest_copy(root, session_id)
+    if stored is None:
+        return None
+    schema = AllHandRecordAugmentations(pl.DataFrame()).hrs_cache_df.schema
+    boards = postmortem_normalized.archived_board_columns(root, stored, list(schema))
+    if not boards.width:
+        return None
+    keys = ["PBN", "Dealer", "Vul"]
+    solved = (
+        boards.cast(dict(schema))
+        .filter(
+            pl.col("DD_N_C").is_not_null(),
+            pl.col("ParScore").is_not_null(),
+            pl.col("Probs_Trials") == sd_productions,
+        )
+        .unique(keys, maintain_order=True)
+    )
+    # In the order of mldf, and no other deals: the augmented rows then keep their order.
+    return mldf.select(keys).unique(maintain_order=True).join(solved, on=keys, how="inner", maintain_order="left")
+
+
 def augment_and_cache_mldf(
     df: pl.DataFrame,
     session_id: Any,
@@ -1727,6 +1756,7 @@ def _create_organizer_postmortem(
             sd_productions=sd_productions,
             progress=augment_progress,
             lock_func=lock_func,
+            hrs_cache_df=archived_deals(built, meta.session_id, sd_productions),
             **on_demand_lead_caches(),
         )
     archive_result, hierarchical_result = _archive_frame(
@@ -1838,6 +1868,7 @@ def create_lancelot_postmortem(
         sd_productions=sd_productions,
         progress=augment_progress,
         lock_func=lock_func,
+        hrs_cache_df=archived_deals(built.df, built.meta.session_id, sd_productions),
         **on_demand_lead_caches(),
     )
     archive_result, hierarchical_result = _archive_frame(

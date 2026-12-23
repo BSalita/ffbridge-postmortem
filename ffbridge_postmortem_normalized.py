@@ -462,6 +462,17 @@ def archived_lineups(output_dir: pathlib.Path, row: Mapping[str, Any]) -> pl.Dat
     )
 
 
+def archived_board_columns(
+    output_dir: pathlib.Path, row: Mapping[str, Any], columns: Sequence[str]
+) -> pl.DataFrame:
+    """``columns`` of every board in one archived copy; no columns if its layout lacks one of them."""
+    mapping = _load_metadata(output_dir)["column_mapping"]
+    if any(mapping.get(column, {}).get("table") != "boards" for column in columns):
+        return pl.DataFrame()
+    path = pathlib.Path(output_dir) / str(row["boards_path"])
+    return _read_session_table([path], str(row["session_id"]), (), columns, mapping, "in-memory")
+
+
 def _pack_with_mapping(
     frame: pl.DataFrame,
     table: str,
