@@ -1,0 +1,88 @@
+"""The page's own ShowDataFrameTable shows what the shared class's shows, with less work."""
+import types
+import unittest
+from unittest.mock import patch
+
+import duckdb
+import polars as pl
+
+import ffbridge_streamlit as page
+import mlBridge.mlBridgePostmortemLib as shared
+
+QUERIES = (
+    "SELECT * FROM self",
+    "SELECT Board, Pct_NS FROM self WHERE Pct_NS > 0.5 ORDER BY Board",
+    "select sum(Board) as total from self",
+    "SELECT AVG(Pct_NS) AS average",
+    "SELECT Missing FROM self",
+    "SELECT Board FROM self WHERE Board > 99",
+)
+
+
+class State(dict):
+    __getattr__ = dict.__getitem__
+    __setattr__ = dict.__setitem__
+
+
+class Connection:
+    """DuckDB, with a list of what was asked."""
+
+    def __init__(self, asked):
+        self.con, self.asked = duckdb.connect(), asked
+
+    def execute(self, query):
+        self.asked.append(query)
+        return self.con.execute(query)
+
+    def sql(self, query):
+        self.asked.append(query)
+        return self.con.sql(query)
+
+
+class ReportTableTests(unittest.TestCase):
+    def setUp(self):
+        self.shown, self.asked = [], []
+        self.state = State(show_sql_query=True, db_connection=Connection(self.asked))
+        screen = types.SimpleNamespace(
+            session_state=self.state,
+            **{kind: (lambda text, kind=kind: self.shown.append((kind, text))) for kind in ("text", "info", "error")},
+        )
+        for patcher in (
+            patch.object(page, "st", screen),
+            patch.object(shared, "st", screen),
+            patch.object(
+                page.streamlitlib, "ShowDataFrameTable",
+                side_effect=lambda df, key, **layout: self.shown.append((key, df.to_dict(as_series=False), layout)),
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.app = object.__new__(page.FFBridgeApp)
+
+    def _table(self, pct=0.6):
+        frame = pl.DataFrame({"Board": [1, 2, 3], "Pct_NS": [pct, 0.4, 0.7]})
+        self.state.db_connection.con.register("source", frame)
+        self.state.db_connection.con.execute('CREATE OR REPLACE TABLE "self" AS SELECT * FROM source')
+
+    def _show(self, method, query, key="sql_query_1"):
+        self.shown.clear()
+        result = method(self.app, None, key, query=query, height_rows=9, hourglass_on_row_click=True)
+        return (None if result is None else result.to_dict(as_series=False)), list(self.shown)
+
+    def test_the_same_tables_and_texts(self):
+        for loaded in (False, True):
+            if loaded:
+                self._table()
+            for query in QUERIES:
+                expected = self._show(shared.PostmortemBase.ShowDataFrameTable, query)
+                self.assertEqual(self._show(page.FFBridgeApp.ShowDataFrameTable, query), expected, query)
+        self.assertEqual(expected[0], {"Board": []})
+
+    def test_the_columns_are_not_listed_for_every_query(self):
+        self._table()
+        self._show(page.FFBridgeApp.ShowDataFrameTable, QUERIES[1])
+        self.assertFalse([query for query in self.asked if "DESCRIBE" in query.upper()])
+
+
+if __name__ == "__main__":
+    unittest.main()

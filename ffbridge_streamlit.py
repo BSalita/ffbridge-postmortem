@@ -170,9 +170,11 @@ from mlBridge.mlBridgeShadowLib import render_replay_section
 from mlBridge.mlBridgePostmortemLib import (
     PostmortemBase,
     attach_hand_expectations,
+    cast_numeric_display_columns,
     chrome_text,
     language_from_accept_language,
     localized_field,
+    query_reads_own_table,
     report_language,
     sidebar_ai_auctions_link,
     when_connection_free,
@@ -2883,6 +2885,35 @@ class FFBridgeApp(PostmortemBase):
             unsafe_allow_html=True,
         )
     
+    def ShowDataFrameTable(self, df, key, query='SELECT * FROM self', show_sql_query=True, height_rows=4,
+                           hourglass_on_row_click=False):
+        """The shared class's method, with a cheaper check that the session's table exists.
+
+        The shared one lists all ~6,800 columns before each of the ~40 queries of a report.
+        """
+        if show_sql_query and st.session_state.show_sql_query:
+            st.text(f"SQL Query: {query}")
+        if 'from "self"' not in query.lower():
+            query = query.replace('FROM self', 'FROM "self"').replace('from self', 'FROM "self"')
+        if 'from "self"' not in query.lower() and not query_reads_own_table(query):
+            query = 'FROM "self" ' + query
+        try:
+            con = self.get_session_duckdb_connection()
+            try:
+                when_connection_free(lambda: con.execute('SELECT 1 FROM "self" LIMIT 0').fetchall())
+            except Exception:
+                st.info("Data is loading... Please wait for processing to complete.")
+                return None
+            result_df = cast_numeric_display_columns(when_connection_free(lambda: con.sql(query).pl()))
+            st.text(f"Result is a dataframe of {len(result_df)} rows.")
+            streamlitlib.ShowDataFrameTable(
+                result_df, key, height_rows=height_rows, hourglass_on_row_click=hourglass_on_row_click
+            )
+        except Exception as e:
+            st.error(f"duckdb exception: error:{e} query:{query}")
+            return None
+        return result_df
+
     def ask_sql_query(self):
         """Only show SQL query textbox after the report is fully rendered."""
         # Don't show during initial load (no player selected)
