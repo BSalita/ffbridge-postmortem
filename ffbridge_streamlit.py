@@ -167,7 +167,7 @@ from mlBridge.mlBridgeAugmentLib import (
 )
 from mlBridge.mlBridgeScoreSourceReport import columns_to_read, render_score_source_section
 from mlBridge.mlBridgeShadowLib import render_replay_section
-from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit
+from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit, lock_down_duckdb
 from mlBridge.mlBridgePostmortemLib import (
     PostmortemBase,
     attach_hand_expectations,
@@ -2806,9 +2806,12 @@ def render_replay_section_for_session(source: str, pdf_assets: list) -> None:
 
 
 # Visitors type SQL on this page, so it works on the session's own tables only: DuckDB opens no file, no other
-# database and no extension, and SQL can't change the settings back.
-SESSION_DUCKDB_CONFIG = {'enable_external_access': 'false', 'lock_configuration': 'true',
-                         'memory_limit': DEFAULT_SQL_MEMORY_LIMIT}
+# database and no extension, and SQL can't change the settings back. Locked after connect, not in its config: that
+# would leave the file ':memory:' in the app's folder open to SQL, as a temporary folder would be ('': none).
+def open_session_duckdb():
+    con = duckdb.connect(config={'memory_limit': DEFAULT_SQL_MEMORY_LIMIT, 'temp_directory': ''})
+    lock_down_duckdb(con)
+    return con
 
 
 def get_session_duckdb_connection():
@@ -2818,7 +2821,7 @@ def get_session_duckdb_connection():
     else:
         # Fallback for backward compatibility
         if 'con' not in st.session_state or st.session_state.con is None:
-            st.session_state.con = duckdb.connect(config=SESSION_DUCKDB_CONFIG)
+            st.session_state.con = open_session_duckdb()
             print(f"Created new DuckDB connection for session")
         return st.session_state.con
 
@@ -2870,9 +2873,9 @@ class FFBridgeApp(PostmortemBase):
         # App-specific initialization
 
     def get_session_duckdb_connection(self):
-        """The session's connection (SESSION_DUCKDB_CONFIG). PostmortemBase opens it through this method too."""
+        """The session's connection (open_session_duckdb). PostmortemBase opens it through this method too."""
         if st.session_state.get('db_connection') is None:
-            st.session_state.db_connection = duckdb.connect(config=SESSION_DUCKDB_CONFIG)
+            st.session_state.db_connection = open_session_duckdb()
         return st.session_state.db_connection
 
     def chat_input_on_submit(self):

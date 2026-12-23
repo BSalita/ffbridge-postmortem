@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 import duckdb
 
 import ffbridge_postmortem_service as svc
-from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit
+from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit, lock_down_duckdb
 
 _MAX_STATEMENTS = 80
 _MAX_SQL_CHARS = 20000
@@ -362,10 +362,10 @@ def _run_job(job_id: str) -> None:
         if warning:
             _mark(job_id, warning=warning)
         con = duckdb.connect(
-            config={"enable_external_access": "false", "lock_configuration": "true", "threads": _DUCKDB_THREADS,
-                    "memory_limit": DEFAULT_SQL_MEMORY_LIMIT}
+            config={"threads": _DUCKDB_THREADS, "memory_limit": DEFAULT_SQL_MEMORY_LIMIT, "temp_directory": ""}
         )
         try:
+            lock_down_duckdb(con)
             with _LOCK:
                 _CONNECTIONS[job_id] = con
             # A native table: queries on the ~6,800-column registered Polars

@@ -45,6 +45,8 @@ class PageSqlTests(unittest.TestCase):
                 "SET enable_external_access=true",
                 "SET lock_configuration=false",
                 "SET memory_limit='1GB'",
+                f"ATTACH '{pathlib.Path.cwd().as_posix()}/:memory:' AS other",
+                f"SELECT * FROM glob('{pathlib.Path.cwd().as_posix()}/.tmp/*')",
             ):
                 with self.subTest(sql=sql.split('(')[0][:40]), self.assertRaises(duckdb.Error):
                     con.execute(sql).fetchall()
