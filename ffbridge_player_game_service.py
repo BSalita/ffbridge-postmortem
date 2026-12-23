@@ -470,18 +470,29 @@ def _personal_ranking(session_id: str, license_number: str) -> Optional[Dict[str
 
 
 def _local_rank(rows: Iterable[Dict[str, Any]], team_id: Any) -> Optional[int]:
-    ordered = sorted(
-        rows,
-        key=lambda row: (
-            float(row.get("sessionScore") or float("-inf")),
-            str((row.get("team") or {}).get("id") or ""),
-        ),
-        reverse=True,
+    """The pair's place in its club: by score, then by FFBridge's own rank in the whole game.
+
+    Pairs share a place if both are equal. Most games of one club have a list for
+    each direction; there the rank says nothing about a pair of the other direction.
+    """
+    missing = float("inf")
+    pairs = {}
+    for row in rows:
+        score, rank, team = row.get("sessionScore"), row.get("rank"), row.get("team") or {}
+        pairs[str(team.get("id"))] = (
+            missing if score is None else -float(score),
+            missing if rank is None else rank,
+            row.get("orientation") or team.get("orientation"),
+        )
+    own = pairs.get(str(team_id))
+    if own is None:
+        return None
+    ordered = sorted(pair[:2] for pair in pairs.values())
+    one_list = all(a[1] < b[1] for a, b in zip(ordered, ordered[1:]) if a[0] < b[0])
+    return 1 + sum(
+        score < own[0] or (score == own[0] and rank < own[1] and (one_list or direction == own[2]))
+        for score, rank, direction in pairs.values()
     )
-    for index, row in enumerate(ordered, start=1):
-        if str((row.get("team") or {}).get("id")) == str(team_id):
-            return index
-    return None
 
 
 def _session_club_context(session_id: str, club_code: str) -> Dict[str, Any]:

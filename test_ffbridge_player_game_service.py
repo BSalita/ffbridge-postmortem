@@ -60,6 +60,27 @@ class PlayerGameSummaryTests(unittest.TestCase):
         self.assertEqual([row["group_id"] for row in result], ["21333"])
         self.assertEqual(result[0]["season_label"], "2026/2027")
 
+    def test_tied_pairs_take_the_place_that_ffbridge_gives_them(self):
+        def place(team_id, *rows):
+            return games._local_rank(
+                [{"sessionScore": score, "rank": rank, "team": {"id": team}} for team, score, rank in rows], team_id
+            )
+
+        one_club = ((1, 60.0, 1), (2, 55.0, 2), (30, 55.0, 2), (4, 50.0, 4))
+        self.assertEqual([place(team, *one_club) for team in (1, 2, 30, 4)], [1, 2, 2, 4])
+        many_clubs = ((30, 55.0, 21), (2, 55.0, 20), (4, 50.0, 90))
+        self.assertEqual([place(team, *many_clubs) for team in (2, 30, 4)], [1, 2, 3])
+        two_lists = [
+            {"sessionScore": score, "rank": rank, "orientation": direction, "team": {"id": team}}
+            for team, score, rank, direction in (
+                (1, 60.0, 1, "NS"), (2, 58.0, 1, "EW"), (3, 57.0, 2, "EW"), (4, 55.0, 3, "EW"), (5, 55.0, 2, "NS"),
+            )
+        ]
+        self.assertEqual([games._local_rank(two_lists, team) for team in (1, 2, 3, 4, 5)], [1, 2, 3, 4, 4])
+        in_imps = ((1, 0.0, 2), (2, -12.5, 3), (3, 8.0, 1), (4, None, None))
+        self.assertEqual([place(team, *in_imps) for team in (3, 1, 2, 4)], [1, 2, 3, 4])
+        self.assertIsNone(place(99, *in_imps))
+
     def test_formats_requested_rich_summary(self):
         candidate = {
             "session_id": "300900",
