@@ -60,16 +60,7 @@ def _lineup_person(value: Any) -> Dict[str, Any]:
 
 
 def _player_matches(person: Dict[str, Any], resolved: create.ResolvedPlayer) -> bool:
-    identifiers = {
-        str(value)
-        for value in (
-            person.get("id"),
-            person.get("migrationId"),
-            person.get("ffbId"),
-        )
-        if value is not None
-    }
-    return bool(identifiers.intersection(resolved.aliases()))
+    return str(person.get("id")) == resolved.lancelot_id
 
 
 def _ordinal(number: int) -> str:

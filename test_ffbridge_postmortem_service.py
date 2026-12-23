@@ -29,19 +29,6 @@ def _board_df(north_id: str, south_id: str = "1") -> pl.DataFrame:
     )
 
 
-class PlayerMatchIdsTests(unittest.TestCase):
-    def test_expands_license_and_lancelot(self):
-        resolved = create.ResolvedPlayer(
-            lancelot_id="246273",
-            license_number="9500754",
-            requested_id="9500754",
-            classic_person_id="597539",
-        )
-        with patch.object(create, "resolve_player", return_value=resolved):
-            ids = svc.player_match_ids("9500754")
-        self.assertEqual(set(ids), {"246273", "9500754", "597539"})
-
-
 class PersonalizeAliasTests(unittest.TestCase):
     def test_license_matches_lancelot_player_id_column(self):
         resolved = create.ResolvedPlayer(
@@ -58,25 +45,12 @@ class PersonalizeAliasTests(unittest.TestCase):
         self.assertEqual(meta["matched_player_id"], "246273")
         self.assertEqual(meta["player_direction"], "N")
 
-    def test_lancelot_matches_license_player_id_column(self):
-        resolved = create.ResolvedPlayer(
-            lancelot_id="246273",
-            license_number="9500754",
-            requested_id="246273",
-            classic_person_id="597539",
-        )
-        df = _board_df("9500754")
-        with patch.object(create, "resolve_player", return_value=resolved):
-            out, meta = svc.personalize(df, "246273")
-        self.assertTrue(out["Boards_I_Played"][0])
-        self.assertEqual(meta["matched_player_id"], "9500754")
-
-    def test_filename_id_is_enough_without_resolve(self):
+    def test_lancelot_id_is_enough_without_resolve(self):
         df = _board_df("246273")
         with patch.object(create, "resolve_player", side_effect=FileNotFoundError("no index")):
-            out, meta = svc.personalize(df, "9500754", extra_ids=["246273"])
+            out, meta = svc.personalize(df, "246273")
         self.assertTrue(out["Boards_I_Played"][0])
-        self.assertEqual(meta["player_id"], "9500754")
+        self.assertEqual(meta["player_id"], "246273")
 
 
 class LiveLatestGameTests(unittest.TestCase):

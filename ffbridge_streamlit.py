@@ -381,7 +381,7 @@ def _search_df_if_license_match(
 def _license_lookup_from_index_or_api(query: str) -> Optional[pl.DataFrame]:
     """Resolve a known license from the player-session index, then the writer API."""
     try:
-        indexed = pm_create._resolve_player_from_index(query)
+        indexed = pm_create._resolve_player_from_index(f"license:{query}")
     except FileNotFoundError:
         indexed = None
     if indexed is not None:
@@ -394,7 +394,7 @@ def _license_lookup_from_index_or_api(query: str) -> Optional[pl.DataFrame]:
         if found is not None:
             return found
     try:
-        resolved = pm_api.resolve_player(query)
+        resolved = pm_api.resolve_player(f"license:{query}")
     except pm_api.FfbridgeApiClientError as e:
         print(f"search_members: API resolve failed for {query!r}: {e}")
         return None
@@ -784,41 +784,13 @@ def clear_cache() -> None:
         st.info("Cache directory does not exist")
 
 
-def _id_list(*values: Any) -> List[str]:
-    seen: List[str] = []
-    for raw in values:
-        if raw is None:
-            continue
-        text = str(raw).strip()
-        if text and text not in seen:
-            seen.append(text)
-    return seen
+def _service_player(player_id: Any) -> str:
+    """How to name the page's player to the service, which refuses a number of two people.
 
-
-def _player_match_ids() -> List[str]:
-    """License, Lancelot, and Classic ids that all name the selected player."""
-    ids = _id_list(
-        st.session_state.get("player_id"),
-        st.session_state.get("lancelot_player_id"),
-        st.session_state.get("classic_player_id"),
-    )
-    license_number = st.session_state.get("player_license_number")
-    # reset_game_data defaults player_license_number to 9500754 as a
-    # placeholder. Only treat it as this player when it is the requested
-    # id or resolve/generate has bound a Lancelot id.
-    if license_number and (
-        str(license_number) == str(st.session_state.get("player_id") or "")
-        or st.session_state.get("lancelot_player_id")
-    ):
-        ids = _id_list(*ids, license_number)
-    return ids
-
-
-def _partner_match_ids() -> List[str]:
-    return _id_list(
-        st.session_state.get("partner_id"),
-        st.session_state.get("partner_license_number"),
-    )
+    The page's ``player_id`` is a license, or the Lancelot id of a player without one.
+    """
+    is_lancelot_id = str(player_id) == str(st.session_state.get("lancelot_player_id"))
+    return f"{'lancelot' if is_lancelot_id else 'license'}:{player_id}"
 
 
 def filter_dataframe(df: pl.DataFrame) -> pl.DataFrame:
@@ -831,22 +803,23 @@ def filter_dataframe(df: pl.DataFrame) -> pl.DataFrame:
         Filtered DataFrame with additional boolean columns for board filtering
     """
 
-    # Player_ID_* / lineup_* / Declarer_ID may store a license, Lancelot id,
-    # or Classic id depending on cache vintage. Match every known alias.
-    player_ids = _player_match_ids()
-    partner_ids = _partner_match_ids()
+    # Player_ID_* / lineup_* / Declarer_ID store Lancelot ids only. The player's
+    # other numbers can be another player's Lancelot id. The partner's seat of a
+    # Bridge+ game stores a license; partner_id is what the seat stores.
+    player_id = str(st.session_state.get("lancelot_player_id") or st.session_state.player_id)
+    partner_id = str(st.session_state.get("partner_id"))
     full_directions_d = {'N':'north', 'E':'east', 'S':'south', 'W':'west'}
     if f"lineup_{full_directions_d[st.session_state.player_direction]}Player_id" in df.columns:
         lineup_col = f'lineup_{full_directions_d[st.session_state.player_direction]}Player_id'
         df = df.with_columns(
-        pl.col(lineup_col).cast(pl.Utf8).is_in(player_ids).alias('Boards_I_Played'),
-        pl.col('Declarer_ID').cast(pl.Utf8).is_in(player_ids).alias('Boards_I_Declared'),
-        pl.col('Declarer_ID').cast(pl.Utf8).is_in(partner_ids).alias('Boards_Partner_Declared'),
+        pl.col(lineup_col).cast(pl.Utf8).eq(player_id).alias('Boards_I_Played'),
+        pl.col('Declarer_ID').cast(pl.Utf8).eq(player_id).alias('Boards_I_Declared'),
+        pl.col('Declarer_ID').cast(pl.Utf8).eq(partner_id).alias('Boards_Partner_Declared'),
     )
     elif "Pair_Direction" in df.columns:
         # todo: better way to determine Boards_I_Played than above?
         df = df.with_columns(
-            pl.col(f'Player_ID_{st.session_state.player_direction}').cast(pl.Utf8).is_in(player_ids).alias('Boards_I_Played'),
+            pl.col(f'Player_ID_{st.session_state.player_direction}').cast(pl.Utf8).eq(player_id).alias('Boards_I_Played'),
         )
         df = df.with_columns(
             pl.col('Boards_I_Played').and_(pl.col('Declarer_Direction').eq(st.session_state.player_direction)).alias('Boards_I_Declared'),
@@ -1724,7 +1697,10 @@ def resolve_url_player_id_param(value: str) -> str:
 
     if is_lancelot_mode():
         try:
-            resolved = pm_api.resolve_player(v)
+            try:
+                resolved = pm_api.resolve_player(f"license:{v}")
+            except pm_api.FfbridgeApiClientError:
+                resolved = pm_api.resolve_player(v)
             _remember_resolved_player_ids(resolved)
             print(
                 f"resolve_url_player_id_param: keeping URL player_id={v!r}; "
@@ -1828,7 +1804,7 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
     to download missing board scores.
     """
     try:
-        listed = pm_api.list_source_sessions(player_id)
+        listed = pm_api.list_source_sessions(_service_player(player_id))
     except pm_api.FfbridgeApiClientError as e:
         st.session_state.player_search_error = str(e)
         return False
@@ -1853,7 +1829,7 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
         }
 
     try:
-        live = pm_api.last_game(player_id)
+        live = pm_api.last_game(_service_player(player_id))
     except pm_api.FfbridgeApiClientError as e:
         st.session_state.player_search_error = (
             f"Could not determine the current latest game: {e}"
@@ -1886,20 +1862,11 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
 
     _remember_resolved_player_ids(listed)
     _remember_resolved_player_ids(live)
-    canonical_id = listed['player_id']
-    st.session_state.game_urls_d[canonical_id] = game_urls
-    if player_id != canonical_id:
-        st.session_state.game_urls_d[player_id] = game_urls
-    license_number = listed.get('player_license_number')
-    if license_number and str(license_number) != player_id:
-        st.session_state.game_urls_d[str(license_number)] = game_urls
     ordered = {
         int(row["session_id"]): game_urls[int(row["session_id"])]
         for row in pm_create.sessions_newest_first(game_urls.values())
     }
-    for key in list(st.session_state.game_urls_d):
-        if st.session_state.game_urls_d[key] is game_urls:
-            st.session_state.game_urls_d[key] = ordered
+    st.session_state.game_urls_d[player_id] = ordered
     st.session_state.person_organization_id = None
     return len(ordered) > 0
 
@@ -2056,7 +2023,7 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
 
     with st.spinner(chrome_text("preparing_report", "Preparing Bridge Game Postmortem Report...")):
         try:
-            gen = pm_api.generate_and_wait(str(player_id), session_id=str(session_id))
+            gen = pm_api.generate_and_wait(_service_player(player_id), session_id=str(session_id))
         except pm_api.FfbridgeApiClientError as e:
             return _report_failure(e)
         if gen.get("status") == "error":
@@ -2069,12 +2036,12 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
         row = next((r for r in results if str(r.get("session_id")) == sid), results[0] if results else gen)
         meta = row.get("meta") if isinstance(row, dict) else None
         if not meta:
-            meta = pm_api.postmortem_meta(str(player_id), sid)
+            meta = pm_api.postmortem_meta(_service_player(player_id), sid)
         _apply_lancelot_session_meta(meta)
         listing = game_urls.get(int(sid)) or game_urls.get(session_id)
         if listing and listing.get("date"):
             st.session_state.tournament_date = str(listing["date"])[:10]
-        df = pm_api.postmortem_dataframe(str(player_id), sid)
+        df = pm_api.postmortem_dataframe(_service_player(player_id), sid)
         if st.session_state.debug_mode:
             debug_capture_df("Final Dataframe", df, source="ffbridge_postmortem_api")
         st.session_state.df = filter_dataframe(df)

@@ -78,39 +78,25 @@ def _parse_cache_filename(name: str) -> Optional[Dict[str, str]]:
     return {"session_id": m.group("session_id"), "player_id": m.group("player_id")}
 
 
-def _player_id_aliases(player_id: str) -> List[str]:
-    """Lancelot id and license number for the same person, when resolvable."""
-    pid = str(player_id)
-    aliases = {pid}
-    try:
-        resolved = create.resolve_player(pid)
-        aliases.update(resolved.aliases())
-    except Exception:
-        pass
-    return list(aliases)
+def stored_player_id(player_id: str, session_id: Optional[str] = None) -> str:
+    """The Lancelot id: the only id of a player in the archives and the cache files.
 
-
-def player_match_ids(*ids: Optional[Any]) -> List[str]:
-    """Deduped identifier strings that all name the same player.
-
-    Accepts a license number, Lancelot person id, Classic/migration id, or a
-    mix. Resolution failures keep the raw values so matching still works when
-    the dataframe already uses that namespace.
+    ``player_id`` may be a license, Lancelot id, or Classic id, with an optional
+    ``license:``, ``lancelot:`` or ``classic:`` prefix. The player's other numbers
+    are not matched: they can be another player's Lancelot id. A number of two
+    players is refused, unless only one of them played ``session_id``. A number
+    that can't be looked up is taken as a Lancelot id.
     """
-    seen: List[str] = []
-    for raw in ids:
-        if raw is None:
-            continue
-        text = str(raw).strip()
-        if not text or text in seen:
-            continue
-        seen.append(text)
-    expanded: List[str] = []
-    for text in seen:
-        for alias in _player_id_aliases(text):
-            if alias not in expanded:
-                expanded.append(alias)
-    return expanded
+    pid = str(player_id).strip()
+    kind, _, number = pid.rpartition(":")
+    if kind.strip().lower() == "lancelot":
+        return number.strip()
+    try:
+        return create.resolve_player(pid, session_id=session_id).lancelot_id
+    except create.PlayerNumberError:
+        raise
+    except Exception:
+        return pid
 
 
 def list_cached_postmortems(player_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -120,14 +106,15 @@ def list_cached_postmortems(player_id: Optional[str] = None) -> List[Dict[str, A
     resolve to the same cache files when they name the same person.
     """
     out: List[Dict[str, Any]] = []
-    wanted = None if player_id is None else set(_player_id_aliases(str(player_id)))
+    if player_id is not None:
+        player_id = stored_player_id(player_id)
     if not CACHE_DIR.is_dir():
         return out
     for f in CACHE_DIR.glob("df-*.parquet"):
         parsed = _parse_cache_filename(f.name)
         if parsed is None:
             continue
-        if wanted is not None and parsed["player_id"] not in wanted:
+        if player_id is not None and parsed["player_id"] != player_id:
             continue
         stat = f.stat()
         out.append(
@@ -142,13 +129,11 @@ def list_cached_postmortems(player_id: Optional[str] = None) -> List[Dict[str, A
     if player_id is None:
         archived = archive.latest_manifest()
     else:
-        archived = archive.archived_sessions_for_player(
-            player_match_ids(str(player_id))
-        )
+        archived = archive.archived_sessions_for_player([player_id])
     existing = {(row["session_id"], row.get("player_id")) for row in out}
     for row in archived.iter_rows(named=True):
         archive_row = {
-            "player_id": str(player_id) if player_id is not None else None,
+            "player_id": player_id,
             "session_id": row["session_id"],
             "file": row["fragment_path"],
             "size_bytes": row.get("size_bytes"),
@@ -272,9 +257,7 @@ def _resolve_postmortem_file(
         except FileNotFoundError:
             pass
     else:
-        indexed = archive.archived_sessions_for_player(
-            player_match_ids(str(player_id))
-        )
+        indexed = archive.archived_sessions_for_player([stored_player_id(player_id)])
         if indexed.height:
             path = archive.resolve_archive_dir() / indexed["fragment_path"][0]
             if path.is_file():
@@ -333,26 +316,24 @@ class PlayerNotInCopy(ValueError):
 def personalize(
     df: pl.DataFrame,
     player_id: str,
-    extra_ids: Optional[List[Any]] = None,
+    session_id: Optional[str] = None,
 ) -> Tuple[pl.DataFrame, Dict[str, Any]]:
     """Add the player-centric flag columns exactly as filter_dataframe does
     (the Pair_Direction branch: cached mldfs are reduced to the core column
     set before augmentation, so the lineup_* Lancelot columns are absent).
 
-    ``player_id`` may be a license, Lancelot id, or Classic id. Matching uses
-    every resolved alias plus any extra ids (e.g. the cache-filename id).
+    ``player_id`` may be a license, Lancelot id, or Classic id.
     """
     pid = str(player_id)
-    match_ids = player_match_ids(pid, *(extra_ids or []))
+    stored_id = stored_player_id(pid, session_id)
     for player_direction, pair_direction, partner_direction, opponent_pair_direction in _SEAT_TUPLES:
         id_col = pl.col(f"Player_ID_{player_direction}").cast(pl.Utf8)
-        rows = df.filter(id_col.is_in(match_ids))
+        rows = df.filter(id_col == stored_id)
         if rows.height == 0:
             continue
         partner_id = rows[f"Player_ID_{partner_direction}"][0]
-        matched_player_id = str(rows[f"Player_ID_{player_direction}"][0])
         df = df.with_columns(
-            id_col.is_in(match_ids).alias("Boards_I_Played"),
+            id_col.eq(stored_id).alias("Boards_I_Played"),
         )
         df = df.with_columns(
             pl.col("Boards_I_Played").and_(pl.col("Declarer_Direction").eq(player_direction)).alias("Boards_I_Declared"),
@@ -368,7 +349,7 @@ def personalize(
         )
         meta = {
             "player_id": pid,
-            "matched_player_id": matched_player_id,
+            "matched_player_id": stored_id,
             "player_name": rows[f"Player_Name_{player_direction}"][0] if f"Player_Name_{player_direction}" in rows.columns else None,
             "player_direction": player_direction,
             "partner_id": str(partner_id),
@@ -383,10 +364,7 @@ def personalize(
 
 
 def _holds_player(frame: pl.DataFrame, player_id: str) -> bool:
-    ids = player_match_ids(player_id)
-    return any(
-        frame[f"Player_ID_{seat}"].cast(pl.Utf8).is_in(ids).any() for seat in "NESW"
-    )
+    return any((frame[f"Player_ID_{seat}"].cast(pl.Utf8) == player_id).any() for seat in "NESW")
 
 
 def _require_final_archive_copy(frame: pl.DataFrame, session_id: Any, source: str) -> None:
@@ -405,11 +383,8 @@ def _require_final_archive_copy(frame: pl.DataFrame, session_id: Any, source: st
 
 def _own_cache_file(player_id: str, session_id: str) -> Optional[pathlib.Path]:
     """The cache file built for this player's session, or None."""
-    for player in player_match_ids(player_id):
-        path = create.cache_parquet_path(session_id, player, CACHE_DIR)
-        if path.is_file():
-            return path
-    return None
+    path = create.cache_parquet_path(session_id, stored_player_id(player_id, session_id), CACHE_DIR)
+    return path if path.is_file() else None
 
 
 def _own_newer_file(player_id: str, session_id: str) -> Optional[pathlib.Path]:
@@ -466,7 +441,7 @@ def _load_hierarchical_postmortem(
     frame = normalized.normalized_player_report(
         HIERARCHICAL_DIR,
         session_id=str(session_id),
-        player_ids=player_match_ids(str(player_id)),
+        player_ids=[stored_player_id(player_id, session_id)],
         columns=columns,
         only_player_rows=False,
     )
@@ -477,7 +452,7 @@ def _load_hierarchical_postmortem(
     _require_final_archive_copy(frame, session_id, "Hierarchical archive")
     # An archive not yet migrated with migrate_ffbridge_deal_mismatch.py lacks the flag.
     frame = deal_check.ensure_deal_mismatch(frame)
-    frame, meta = personalize(frame, str(player_id))
+    frame, meta = personalize(frame, str(player_id), session_id)
     frame = archive.restore_pair_direction(frame, meta["pair_direction"])
     frame = attach_opening_lead(frame, str(session_id))
     meta.update(
@@ -696,7 +671,7 @@ def _newest_hierarchical_session(player_id: str) -> Optional[Tuple[str, str]]:
     if HIERARCHICAL_DIR is None or not (HIERARCHICAL_DIR / "metadata.json").is_file():
         return None
     rows = _hierarchical_player_sessions().filter(
-        pl.col("player_id").is_in(player_match_ids(player_id))
+        pl.col("player_id") == stored_player_id(player_id)
     )
     if rows.is_empty():
         return None
@@ -713,7 +688,7 @@ def _newer_unarchived_game(player_id: str, archived_date: str) -> Optional[str]:
     """
     archived = set(
         _hierarchical_player_sessions().filter(
-            pl.col("player_id").is_in(player_match_ids(player_id))
+            pl.col("player_id") == stored_player_id(player_id)
         )["session_id"]
     )
     newest: Optional[Tuple[str, str]] = None  # (date, session_id)
@@ -741,58 +716,49 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     player's own file is also read when it is newer than the archived copy, or
     when that copy lacks the player's club.
     """
+    requested_id = str(player_id)
+    stored_id = stored_player_id(requested_id, session_id)
+    player_id = f"lancelot:{stored_id}"
     if session_id is None:
-        newest = _newest_hierarchical_session(str(player_id))
+        newest = _newest_hierarchical_session(player_id)
         if newest is not None:
-            newer = _newer_unarchived_game(str(player_id), newest[1])
+            newer = _newer_unarchived_game(player_id, newest[1])
             session_id = newer if newer is not None else newest[0]
     own: Optional[pathlib.Path] = None
     if session_id is not None:
-        own = _own_newer_file(str(player_id), str(session_id))
+        own = _own_newer_file(player_id, str(session_id))
         if own is None:
             try:
-                return _load_hierarchical_postmortem(str(player_id), str(session_id))
+                return _load_hierarchical_postmortem(requested_id, str(session_id))
             except FileNotFoundError:
                 pass
             except PlayerNotInCopy:
-                own = _own_cache_file(str(player_id), str(session_id))
+                own = _own_cache_file(player_id, str(session_id))
                 if own is None:
                     raise
     if own is not None:
         path, is_archive, cache_player_id = own, False, _parse_cache_filename(own.name)["player_id"]
     else:
-        path, is_archive, cache_player_id = _resolve_postmortem_file(str(player_id), session_id)
+        path, is_archive, cache_player_id = _resolve_postmortem_file(player_id, session_id)
     df = _read_parquet_cached(path)
-    if is_archive and session_id is not None and not _holds_player(df, str(player_id)):
-        own = _own_cache_file(str(player_id), str(session_id))
+    if is_archive and session_id is not None and not _holds_player(df, stored_id):
+        own = _own_cache_file(player_id, str(session_id))
         if own is not None:
             path, is_archive = own, False
             cache_player_id = _parse_cache_filename(path.name)["player_id"]
             df = _read_parquet_cached(path)
     if is_archive and create.unarchivable_reason(df) is not None:
         if session_id is None:
-            session_id = str(
-                archive.archived_sessions_for_player(
-                    player_match_ids(str(player_id))
-                )["session_id"][0]
-            )
-        path = _rebuilt_cache_file(str(player_id), str(session_id))
+            session_id = str(archive.archived_sessions_for_player([stored_id])["session_id"][0])
+        path = _rebuilt_cache_file(player_id, str(session_id))
         is_archive, cache_player_id = False, _parse_cache_filename(path.name)["player_id"]
         df = _read_parquet_cached(path)
-    # Cache files are named with the Lancelot person id. Personalize with the
-    # requested id plus the filename id so license 9500754 and Lancelot 246273
-    # both match whichever namespace Player_ID_* actually stores.
-    df, meta = personalize(
-        df,
-        str(player_id),
-        extra_ids=[cache_player_id] if cache_player_id is not None else None,
-    )
+    df, meta = personalize(df, player_id)
+    meta["player_id"] = requested_id
     if is_archive:
         df = archive.restore_pair_direction(df, meta["pair_direction"])
         resolved_session_id = str(session_id) if session_id is not None else str(
-            archive.archived_sessions_for_player(
-                player_match_ids(str(player_id))
-            )["session_id"][0]
+            archive.archived_sessions_for_player([stored_id])["session_id"][0]
         )
     else:
         parsed = _parse_cache_filename(path.name)
@@ -803,7 +769,7 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     meta["cache_file"] = path.name
     meta["data_source"] = "archive" if is_archive else "cache"
     meta["archive_file"] = str(path) if is_archive else None
-    meta["requested_id"] = str(player_id)
+    meta["requested_id"] = requested_id
     meta["cache_player_id"] = cache_player_id
     meta["deal_mismatch_notice"] = deal_check.deal_mismatch_notice(df)
     df = attach_opening_lead(df, resolved_session_id)
@@ -1062,7 +1028,6 @@ def hierarchical_board_results(
         raise FileNotFoundError(
             f"Hierarchical archive has no session {session_id}"
         )
-    match_ids = player_match_ids(str(player_id))
     wanted = columns or BOARD_SUMMARY_COLUMNS
     context_columns = [
         *[f"Player_ID_{seat}" for seat in "NESW"],
@@ -1075,11 +1040,11 @@ def hierarchical_board_results(
     frame = normalized.normalized_player_report(
         HIERARCHICAL_DIR,
         session_id=str(session_id),
-        player_ids=match_ids,
+        player_ids=[stored_player_id(player_id, session_id)],
         columns=selected,
         only_player_rows=only_my_boards,
     )
-    frame, meta = personalize(frame, str(player_id))
+    frame, meta = personalize(frame, str(player_id), session_id)
     frame = archive.restore_pair_direction(frame, meta["pair_direction"])
     frame = attach_opening_lead(frame, str(session_id))
     meta.update(
@@ -1175,11 +1140,11 @@ def archive_rows(
     if session_id is not None:
         query = query.filter(pl.col("session_id").cast(pl.String) == str(session_id))
     if player_id is not None:
-        match_ids = player_match_ids(player_id)
+        stored_id = stored_player_id(player_id, session_id)
         query = query.filter(
             pl.any_horizontal(
                 *(
-                    pl.col(f"Player_ID_{seat}").cast(pl.String).is_in(match_ids)
+                    pl.col(f"Player_ID_{seat}").cast(pl.String) == stored_id
                     for seat in "NESW"
                 )
             )
@@ -1248,15 +1213,8 @@ def last_game(
             "results_url": game.get("results_url"),
             "listing_source": "live Lancelot latest-game lookup",
         }
-        aliases = {
-            str(player),
-            str(result.get("player_id") or ""),
-            str(result.get("player_license_number") or ""),
-        }
-        aliases.discard("")
         with _live_session_entries_lock:
-            for alias in aliases:
-                _live_session_entries[(alias, entry["session_id"])] = entry
+            _live_session_entries[(str(result["player_id"]), entry["session_id"])] = entry
     return result
 
 
@@ -1278,16 +1236,17 @@ def generate_postmortems(
     live_entry = None
     if session_id is not None and str(session_id).lower() != "latest":
         sid = str(session_id)
-        key = (str(player_id), sid)
+        stored_id = stored_player_id(player_id, sid)
+        key = (stored_id, sid)
         with _live_session_entries_lock:
             live_entry = _live_session_entries.get(key)
         if live_entry is None:
             indexed = create.list_source_sessions(
-                player_id,
+                f"lancelot:{stored_id}",
                 cache_dir=CACHE_DIR,
             )
             if not any(str(row["session_id"]) == sid for row in indexed["sessions"]):
-                last_game(player_id)
+                last_game(f"lancelot:{stored_id}")
                 with _live_session_entries_lock:
                     live_entry = _live_session_entries.get(key)
     return create.generate_postmortems(

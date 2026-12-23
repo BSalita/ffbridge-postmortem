@@ -442,12 +442,21 @@ class LancelotAuth:
     classic_person_id: Optional[str] = None
 
 
+class PlayerNumberError(ValueError):
+    """The number names no player, or two."""
+
+
 @dataclass(frozen=True)
 class ResolvedPlayer:
     lancelot_id: str
     license_number: Optional[str]
     requested_id: str
     classic_person_id: Optional[str] = None
+
+    @property
+    def reference(self) -> str:
+        """This player as an argument: the bare id can be another player's license."""
+        return f"lancelot:{self.lancelot_id}"
 
     def aliases(self) -> List[str]:
         out = {self.lancelot_id, self.requested_id}
@@ -581,7 +590,7 @@ def _person_who_played(
             f"lancelot:{row.get('lancelot_person_id')} = {row.get('display_name')}"
             for row in chosen
         )
-        raise ValueError(
+        raise PlayerNumberError(
             f"Player identifier {player_id!r} matches {len(chosen)} players in "
             f"session {session_id}: {names}."
         )
@@ -621,6 +630,8 @@ def resolve_player(
     requested = str(player_id).strip()
     if not requested:
         raise ValueError("player_id is required")
+    prefix, _, number = requested.rpartition(":")
+    kind = prefix.strip().lower() or None
 
     try:
         indexed = _resolve_player_from_index(requested, session_id=session_id)
@@ -644,23 +655,24 @@ def resolve_player(
             auth = None
 
     if auth is not None:
-        if requested == auth.lancelot_id or _norm_digits(requested) == _norm_digits(auth.license_number):
+        if (kind in (None, "lancelot") and number == auth.lancelot_id) or (
+            kind in (None, "license") and _norm_digits(number) == _norm_digits(auth.license_number)
+        ):
             resolved = ResolvedPlayer(
                 lancelot_id=auth.lancelot_id,
                 license_number=auth.license_number or None,
                 requested_id=requested,
                 classic_person_id=auth.classic_person_id,
             )
-            for key in resolved.aliases():
-                _resolve_cache[key] = resolved
+            _resolve_cache[requested] = resolved
             return resolved
 
-    if requested.isdigit():
-        items = mlBridgeFFLib.search_persons(requested, token)
+    if number.isdigit() and kind in (None, "license"):
+        items = mlBridgeFFLib.search_persons(number, token)
         if len(items) == 1:
             item = items[0]
             license_number = str(item.get("ffbId") or "")
-            if license_number and _norm_digits(license_number) == _norm_digits(requested):
+            if license_number and _norm_digits(license_number) == _norm_digits(number):
                 resolved = ResolvedPlayer(
                     lancelot_id=str(item["id"]),
                     license_number=license_number,
@@ -669,16 +681,12 @@ def resolve_player(
                         str(item["migrationId"]) if item.get("migrationId") is not None else None
                     ),
                 )
-                for key in resolved.aliases():
-                    _resolve_cache[key] = resolved
+                _resolve_cache[requested] = resolved
                 return resolved
 
-    resolved = ResolvedPlayer(
-        lancelot_id=requested,
-        license_number=auth.license_number if auth and requested == auth.lancelot_id else None,
-        requested_id=requested,
-        classic_person_id=auth.classic_person_id if auth and requested == auth.lancelot_id else None,
-    )
+    if kind not in (None, "lancelot"):
+        raise PlayerNumberError(f"No FFBridge player found for {requested}.")
+    resolved = ResolvedPlayer(lancelot_id=number, license_number=None, requested_id=requested)
     _resolve_cache[requested] = resolved
     return resolved
 
@@ -819,12 +827,12 @@ def _resolve_player_from_index(
     persons = mlBridgeFFIndexLib.load_persons(index_dir)
     try:
         person = mlBridgeFFIndexLib.lookup_person(persons, player_id)
-    except ValueError:
-        if not session_id or ":" in str(player_id):
-            raise
-        person = _person_who_played(persons, player_id, session_id)
+    except ValueError as error:
+        person = None
+        if session_id and ":" not in str(player_id):
+            person = _person_who_played(persons, player_id, session_id)
         if person is None:
-            raise
+            raise PlayerNumberError(str(error)) from error
     if person is None:
         return None
     return _resolved_from_person(person, player_id)
@@ -1749,7 +1757,7 @@ def create_lancelot_postmortem(
 
     if skip_build_if_cached and not force and cached_frame_usable(cache_file):
         meta, _, _ = lancelot_session_meta(
-            resolved.lancelot_id, session_id, game_entry, token=token, cache_dir=directory
+            resolved.reference, session_id, game_entry, token=token, cache_dir=directory
         )
         archive_result, hierarchical_result = _archive_frame(
             read_cached_frame(cache_file),
@@ -1773,7 +1781,7 @@ def create_lancelot_postmortem(
         }
 
     built = build_lancelot_session_mldf(
-        resolved.lancelot_id,
+        resolved.reference,
         session_id,
         game_entry,
         token=token,
@@ -2002,7 +2010,7 @@ def _select_sessions_to_generate(
         return [entry]
 
     listed = list_source_sessions(
-        resolved.lancelot_id,
+        resolved.reference,
         date_from=date_from,
         date_to=date_to,
         token=token,
@@ -2101,7 +2109,7 @@ def _run_generate_job(
     aborted = False
     try:
         listed = list_source_sessions(
-            job.player_id,
+            f"lancelot:{job.player_id}",
             token=auth.token,
             cache_dir=cache_dir,
         )
@@ -2143,7 +2151,7 @@ def _run_generate_job(
                     if entry is None:
                         raise ValueError(f"Session {sid} disappeared from the Lancelot game list.")
                     result = create_lancelot_postmortem(
-                        job.player_id,
+                        f"lancelot:{job.player_id}",
                         sid,
                         entry,
                         token=auth.token,

@@ -413,7 +413,7 @@ class StreamlitLancelotRoutingTests(unittest.TestCase):
 
         self.assertFalse(failed)
         generate.assert_called_once()
-        self.assertEqual(generate.call_args.args[0], "9500754")
+        self.assertEqual(generate.call_args.args[0], "license:9500754")
         self.assertEqual(generate.call_args.kwargs["session_id"], "282839")
         self.assertEqual(state["session_id"], 282839)
         self.assertEqual(state["tournament_date"], "2026-08-25")
