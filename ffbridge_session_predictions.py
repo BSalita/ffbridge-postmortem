@@ -1713,9 +1713,11 @@ def apply_session_predictions(
 # same player's session again and again, so the API reuses the result for
 # 10 minutes. The key hashes the input frame: another player, or new scores
 # for the session, miss. The TTL bounds staleness of live Lancelot rankings
-# and nightly model retrains.
+# and nightly model retrains. A frame takes ~10 MB for a club game and up to
+# 1.2 GB for a national one, so the cache is limited by size too.
 PREDICTION_CACHE_TTL_S = 10 * 60
 _PREDICTION_CACHE_MAX = 16
+_PREDICTION_CACHE_MAX_BYTES = 1 << 30
 _PREDICTION_CACHE: "OrderedDict[Tuple[str, str, int, int], Tuple[float, pl.DataFrame, Dict[str, Any]]]" = OrderedDict()
 _PREDICTION_CACHE_LOCK = threading.Lock()
 
@@ -1735,9 +1737,13 @@ def cached_session_predictions(
             return hit[1], hit[2]
     predicted, info = apply_session_predictions(boards, session_id, cache_dir)
     with _PREDICTION_CACHE_LOCK:
-        _PREDICTION_CACHE[key] = (now, predicted, info)
-        _PREDICTION_CACHE.move_to_end(key)
-        while len(_PREDICTION_CACHE) > _PREDICTION_CACHE_MAX:
+        _PREDICTION_CACHE.pop(key, None)
+        if predicted.estimated_size() <= _PREDICTION_CACHE_MAX_BYTES:
+            _PREDICTION_CACHE[key] = (now, predicted, info)
+        while (
+            len(_PREDICTION_CACHE) > _PREDICTION_CACHE_MAX
+            or sum(entry[1].estimated_size() for entry in _PREDICTION_CACHE.values()) > _PREDICTION_CACHE_MAX_BYTES
+        ):
             _PREDICTION_CACHE.popitem(last=False)
     return predicted, info
 
@@ -1799,7 +1805,7 @@ def prediction_payload(
     view: str,
     limit: int,
 ) -> Dict[str, Any]:
-    predicted, info = apply_session_predictions(boards, session_id, cache_dir)
+    predicted, info = cached_session_predictions(boards, session_id, cache_dir)
     if view == "rankings":
         frame = info["ranks"].select(RANKING_COLUMNS)
     else:

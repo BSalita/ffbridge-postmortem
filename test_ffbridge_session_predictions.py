@@ -1066,6 +1066,36 @@ class PredictionCacheTests(unittest.TestCase):
             predictions.cached_session_predictions(self._boards(), "1", Path("c"))
         self.assertEqual(apply.call_count, 2)
 
+    def test_boards_and_rankings_are_calculated_once(self):
+        info = {
+            "ranks": pl.DataFrame({name: [None] for name in predictions.RANKING_COLUMNS}),
+            **dict.fromkeys(("predictions_available", "prediction_source", "ratings_as_of", "warning", "models_dir", "provenance")),
+        }
+        with patch.object(predictions, "apply_session_predictions", return_value=(self._boards(), info)) as apply:
+            boards, rankings = (
+                predictions.prediction_payload(self._boards(), "1", Path("c"), view=view, limit=5)
+                for view in ("boards", "rankings")
+            )
+        self.assertEqual(apply.call_count, 1)
+        self.assertEqual((boards["row_count"], rankings["row_count"]), (2, 1))
+        self.assertEqual(rankings["columns"], list(predictions.RANKING_COLUMNS))
+
+    def test_the_cache_is_limited_by_size(self):
+        size = self._boards().estimated_size()
+        with (
+            patch.object(predictions, "_PREDICTION_CACHE_MAX_BYTES", 2 * size),
+            patch.object(predictions, "apply_session_predictions", return_value=(self._boards(), {"warning": None})) as apply,
+        ):
+            for session_id in ("1", "2", "3", "3", "2", "1"):
+                predictions.cached_session_predictions(self._boards(), session_id, Path("c"))
+            self.assertEqual(apply.call_count, 4)  # "1" made room for "3"
+            self.assertEqual(len(predictions._PREDICTION_CACHE), 2)
+        with (
+            patch.object(predictions, "_PREDICTION_CACHE_MAX_BYTES", size - 1),
+            patch.object(predictions, "apply_session_predictions", return_value=(self._boards(), {"warning": None})),
+        ):
+            self.assertEqual(predictions.cached_session_predictions(self._boards(), "4", Path("c"))[0].height, 2)
+            self.assertEqual(len(predictions._PREDICTION_CACHE), 0)
 
 
 class PairLabelTests(unittest.TestCase):
