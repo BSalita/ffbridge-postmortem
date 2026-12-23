@@ -17,7 +17,7 @@ import os
 import pathlib
 import re
 import threading
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import duckdb
@@ -326,6 +326,10 @@ def _read_parquet_cached(path: pathlib.Path) -> pl.DataFrame:
     return df
 
 
+class PlayerNotInCopy(ValueError):
+    """This copy of a session has no result of the requested player."""
+
+
 def personalize(
     df: pl.DataFrame,
     player_id: str,
@@ -375,7 +379,14 @@ def personalize(
             "game_date": str(df["Date"].first()) if "Date" in df.columns else None,
         }
         return df, meta
-    raise ValueError(f"Player {pid} not found in any Player_ID_[NESW] column of the cached postmortem.")
+    raise PlayerNotInCopy(f"Player {pid} not found in any Player_ID_[NESW] column of the cached postmortem.")
+
+
+def _holds_player(frame: pl.DataFrame, player_id: str) -> bool:
+    ids = player_match_ids(player_id)
+    return any(
+        frame[f"Player_ID_{seat}"].cast(pl.Utf8).is_in(ids).any() for seat in "NESW"
+    )
 
 
 def _require_final_archive_copy(frame: pl.DataFrame, session_id: Any, source: str) -> None:
@@ -392,11 +403,33 @@ def _require_final_archive_copy(frame: pl.DataFrame, session_id: Any, source: st
         )
 
 
+def _own_cache_file(player_id: str, session_id: str) -> Optional[pathlib.Path]:
+    """The cache file built for this player's session, or None."""
+    for player in player_match_ids(player_id):
+        path = create.cache_parquet_path(session_id, player, CACHE_DIR)
+        if path.is_file():
+            return path
+    return None
+
+
+def _own_newer_file(player_id: str, session_id: str) -> Optional[pathlib.Path]:
+    """The player's own cache file, when it was built after the archived copy.
+
+    The archive refuses a newer build that holds one club of a game of many,
+    so the player's newest results may be in his own file only.
+    """
+    stored = normalized.newest_copy(HIERARCHICAL_DIR, session_id)
+    path = _own_cache_file(player_id, session_id) if stored is not None else None
+    if path is None or path.stat().st_mtime <= datetime.fromisoformat(stored["archived_at"]).timestamp():
+        return None
+    return path if create.cached_frame_usable(path) else None
+
+
 def _rebuilt_cache_file(player_id: str, session_id: str) -> pathlib.Path:
-    """The player's cache file for a session whose archived copies are not final."""
-    for entry in list_cached_postmortems(player_id):
-        if entry["session_id"] == session_id and "source" not in entry:
-            return CACHE_DIR / entry["file"]
+    """The player's cache file for a session whose archived copies can't be used."""
+    path = _own_cache_file(player_id, session_id)
+    if path is not None:
+        return path
     raise FileNotFoundError(
         f"Session {session_id} was archived before FFBridge published its percentages "
         f"and has no rebuilt postmortem for player {player_id}. Generate it again with "
@@ -676,9 +709,12 @@ def _newer_unarchived_game(player_id: str, archived_date: str) -> Optional[str]:
     archive and was played after ``archived_date``; None when there is none.
 
     Games played since the last archive run exist only as on-demand cache files.
+    An archived copy without this player's club doesn't count.
     """
     archived = set(
-        normalized.latest_hierarchical_manifest(HIERARCHICAL_DIR)["session_id"].cast(pl.Utf8)
+        _hierarchical_player_sessions().filter(
+            pl.col("player_id").is_in(player_match_ids(player_id))
+        )["session_id"]
     )
     newest: Optional[Tuple[str, str]] = None  # (date, session_id)
     for entry in list_cached_postmortems(player_id):
@@ -701,22 +737,38 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     The hierarchical archive is preferred: older per-player cache files predate
     columns such as DD_Lead_Cost and SC_Guess_Declarer. An archived copy with
     every Pct_NS 0 was stored before FFBridge published the game; it is
-    skipped, so the cache frame the generator rebuilt is read instead.
+    skipped, so the cache frame the generator rebuilt is read instead. The
+    player's own file is also read when it is newer than the archived copy, or
+    when that copy lacks the player's club.
     """
     if session_id is None:
         newest = _newest_hierarchical_session(str(player_id))
         if newest is not None:
             newer = _newer_unarchived_game(str(player_id), newest[1])
             session_id = newer if newer is not None else newest[0]
+    own: Optional[pathlib.Path] = None
     if session_id is not None:
-        try:
-            return _load_hierarchical_postmortem(str(player_id), str(session_id))
-        except FileNotFoundError:
-            pass
-    path, is_archive, cache_player_id = _resolve_postmortem_file(
-        str(player_id), session_id
-    )
+        own = _own_newer_file(str(player_id), str(session_id))
+        if own is None:
+            try:
+                return _load_hierarchical_postmortem(str(player_id), str(session_id))
+            except FileNotFoundError:
+                pass
+            except PlayerNotInCopy:
+                own = _own_cache_file(str(player_id), str(session_id))
+                if own is None:
+                    raise
+    if own is not None:
+        path, is_archive, cache_player_id = own, False, _parse_cache_filename(own.name)["player_id"]
+    else:
+        path, is_archive, cache_player_id = _resolve_postmortem_file(str(player_id), session_id)
     df = _read_parquet_cached(path)
+    if is_archive and session_id is not None and not _holds_player(df, str(player_id)):
+        own = _own_cache_file(str(player_id), str(session_id))
+        if own is not None:
+            path, is_archive = own, False
+            cache_player_id = _parse_cache_filename(path.name)["player_id"]
+            df = _read_parquet_cached(path)
     if is_archive and create.unarchivable_reason(df) is not None:
         if session_id is None:
             session_id = str(

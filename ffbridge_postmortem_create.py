@@ -329,15 +329,45 @@ def unarchivable_reason(frame: pl.DataFrame) -> Optional[str]:
     return None
 
 
+def _better_archived_copy(
+    frame: pl.DataFrame, session_id: Any, built_at: Optional[float]
+) -> Optional[str]:
+    """Why the session's archived copy must stay the newest one, or None.
+
+    A game of many clubs is built for one player, from his club's tables only.
+    Saved as the newest copy, it would hide every other club's results.
+    """
+    hierarchical_dir = postmortem_normalized.resolve_hierarchical_dir(DEFAULT_CACHE_DIR)
+    stored = postmortem_normalized.newest_copy(hierarchical_dir, session_id)
+    if stored is not None:
+        lineups = postmortem_normalized.archived_lineups(hierarchical_dir, stored)
+    else:
+        rows = postmortem_archive.latest_manifest().filter(pl.col("session_id") == str(session_id))
+        if rows.is_empty():
+            return None
+        stored = rows.row(0, named=True)
+        lineups = pl.read_parquet(
+            postmortem_archive.resolve_archived_session(session_id),
+            columns=list(postmortem_archive.LINEUP_COLUMNS),
+        )
+    if built_at is not None and built_at <= datetime.fromisoformat(stored["archived_at"]).timestamp():
+        return "the archived copy is newer than this build"
+    less = postmortem_archive.holds_less(frame, lineups)
+    return f"the archived copy holds more ({less})" if less else None
+
+
 def _archive_frame(
     frame: pl.DataFrame,
     session_id: Any,
     *,
     context: Mapping[str, Any],
     series_id: Any,
+    built_at: Optional[float] = None,
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-    """Archive a finished postmortem (flat and hierarchical), unless it is not final."""
-    reason = unarchivable_reason(frame)
+    """Archive a finished postmortem (flat and hierarchical), unless it is not final
+    or the archive already has a better copy. ``built_at`` is the time of the cache
+    file that ``frame`` was read from; None for a frame built just now."""
+    reason = unarchivable_reason(frame) or _better_archived_copy(frame, session_id, built_at)
     if reason is not None:
         _log(f"not archiving session {session_id}: {reason}")
         return {"archive_file": None, "revision": None}, None
@@ -1284,7 +1314,8 @@ def read_cached_frame(path: pathlib.Path) -> pl.DataFrame:
     """A cached postmortem frame with Deal_Mismatch.
 
     A frame cached before the deal check gets the column computed and is
-    saved again, so augmentation is not repeated for a cheap derived flag.
+    saved again, so augmentation is not repeated for a cheap derived flag. The
+    file keeps its time: that is when its results were read from FFBridge.
     """
     frame = pl.read_parquet(path)
     if deal_check.DEAL_MISMATCH_COLUMN in frame.columns:
@@ -1293,6 +1324,8 @@ def read_cached_frame(path: pathlib.Path) -> pl.DataFrame:
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         frame.write_parquet(temporary)
+        built = path.stat()
+        os.utime(temporary, ns=(built.st_atime_ns, built.st_mtime_ns))
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -1652,6 +1685,7 @@ def _create_organizer_postmortem(
         meta.session_id,
         context=_archive_context(meta, game_entry),
         series_id=_entry_archive_context(game_entry).get("series_id"),
+        built_at=cache_file.stat().st_mtime if already_cached else None,
     )
     ended = datetime.now()
     _log(
@@ -1722,6 +1756,7 @@ def create_lancelot_postmortem(
             session_id,
             context=_archive_context(meta, game_entry),
             series_id=_entry_archive_context(game_entry).get("series_id"),
+            built_at=cache_file.stat().st_mtime,
         )
         _log(f"end create session={session_id} status=cached")
         return {
@@ -2488,6 +2523,7 @@ def generate_postmortems(
                 entry["session_id"],
                 context=_entry_archive_context(entry),
                 series_id=_entry_archive_context(entry).get("series_id"),
+                built_at=path.stat().st_mtime,
             )
             cached_results.append(
                 {

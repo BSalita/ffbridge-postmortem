@@ -13,6 +13,8 @@ from typing import Any, Iterable, Mapping, Sequence
 import duckdb
 import polars as pl
 
+import ffbridge_deal_check as deal_check
+
 
 ARCHIVE_SCHEMA_VERSION = 1
 MANIFEST_FILENAME = "manifest.parquet"
@@ -20,6 +22,7 @@ SESSION_INDEX_FILENAME = "sessions.parquet"
 PLAYER_INDEX_FILENAME = "player_sessions.parquet"
 COMPACTION_FILENAME = "compaction.json"
 SEATS = ("N", "E", "S", "W")
+LINEUP_COLUMNS = ("Section_Name", *(f"Player_ID_{seat}" for seat in SEATS))
 DEFAULT_ARCHIVE_DIR = pathlib.Path(
     os.environ.get(
         "FFBRIDGE_POSTMORTEM_ARCHIVE_DIR",
@@ -383,6 +386,30 @@ def commit_archive_records(
             additions = pl.DataFrame(rows, schema=MANIFEST_SCHEMA)
             _write_manifest(pl.concat([manifest, additions]), root)
         return len(rows)
+
+
+def holds_less(frame: pl.DataFrame, stored: pl.DataFrame) -> str | None:
+    """Why ``frame`` holds less of a session than an archived copy, or None.
+
+    ``stored`` has the copy's LINEUP_COLUMNS, one row per result. A frame
+    holds less when it has fewer results, or none of one club's players.
+    """
+    if frame.height < stored.height:
+        return f"{frame.height:,} of {stored.height:,} results"
+    present = {
+        str(value)
+        for seat in SEATS
+        for value in frame[f"Player_ID_{seat}"].drop_nulls().unique()
+    }
+    clubs = (
+        stored.with_columns(deal_check.club_ids(stored))
+        .unpivot(on=LINEUP_COLUMNS[1:], index="_club", value_name="player_id")
+        .drop_nulls(["_club", "player_id"])
+        .group_by("_club")
+        .agg(pl.col("player_id").cast(pl.String).is_in(list(present)).any().alias("present"))
+    )
+    lacking = clubs.filter(~pl.col("present")).height
+    return f"none of the players of {lacking} of {clubs.height} clubs" if lacking else None
 
 
 def archive_session(

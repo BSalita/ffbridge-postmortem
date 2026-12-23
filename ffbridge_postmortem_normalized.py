@@ -442,6 +442,26 @@ def latest_hierarchical_manifest(output_dir: pathlib.Path) -> pl.DataFrame:
     )
 
 
+def newest_copy(output_dir: pathlib.Path | None, session_id: Any) -> dict[str, Any] | None:
+    """The manifest row of the session's newest archived copy, or None."""
+    if output_dir is None:
+        return None
+    rows = latest_hierarchical_manifest(output_dir).filter(
+        pl.col("session_id") == str(session_id)
+    )
+    return rows.row(0, named=True) if rows.height else None
+
+
+def archived_lineups(output_dir: pathlib.Path, row: Mapping[str, Any]) -> pl.DataFrame:
+    """Section and player ids of every result in one archived copy."""
+    mapping = _load_metadata(output_dir)["column_mapping"]
+    return (
+        pl.scan_parquet(pathlib.Path(output_dir) / str(row["results_path"]))
+        .select(_mapped_expr(mapping, column) for column in archive.LINEUP_COLUMNS)
+        .collect(engine="in-memory")
+    )
+
+
 def _pack_with_mapping(
     frame: pl.DataFrame,
     table: str,
