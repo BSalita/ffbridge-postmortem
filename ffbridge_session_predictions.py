@@ -1593,7 +1593,8 @@ def board_prediction_rows(boards: pl.DataFrame) -> pl.DataFrame:
     ):
         if name not in frame.columns:
             frame = frame.with_columns(pl.lit(None).cast(dtype).alias(name))
-    section = pl.col("section_name") if "section_name" in frame.columns else pl.lit("")
+    section_col = next((name for name in ("section_name", "Section_Name") if name in frame.columns), None)
+    section = pl.col(section_col) if section_col else pl.lit("")
     pair_ns = _pair_label(
         section.cast(pl.Utf8),
         pl.col("Pair_Number_NS").cast(pl.Utf8) if "Pair_Number_NS" in frame.columns else pl.lit(""),

@@ -1068,6 +1068,18 @@ class PredictionCacheTests(unittest.TestCase):
 
 
 
+class PairLabelTests(unittest.TestCase):
+    def test_board_rows_name_the_section_of_an_archived_game(self):
+        boards = pl.DataFrame({
+            "Board": [1, 1], "Section_Name": ["A", "B"], "Pair_Number_NS": ["9", "9"], "Pair_Number_EW": ["3", "3"],
+            "Player_Name_N": ["North 1", "North 2"], "Player_Name_S": ["South 1", "South 2"],
+            "Player_Name_E": ["East 1", "East 2"], "Player_Name_W": ["West 1", "West 2"],
+        })
+        rows = predictions.board_prediction_rows(boards)
+        self.assertEqual(rows["Pair_NS"].to_list(), ["A9-NS - North 1 - South 1", "B9-NS - North 2 - South 2"])
+        self.assertEqual(rows["Pair_EW"].to_list(), ["A3-EW - East 1 - West 1", "B3-EW - East 2 - West 2"])
+
+
 class FieldForecastTests(unittest.TestCase):
     def test_forecast_centres_each_direction_and_ranks_the_club(self):
         from ffbridge_entries_forecast import PCT_PER_ELO
