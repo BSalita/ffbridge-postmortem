@@ -2358,12 +2358,16 @@ def shutdown_generate_jobs() -> None:
 
 def _active_job_for_player(
     player_id: str,
+    session_ids: set[str],
     cache_dir: pathlib.Path,
 ) -> Optional[GenerateJob]:
+    """The player's newest unfinished job that will still build all of ``session_ids``."""
     active = [
         job
         for job in _load_jobs_from_store(cache_dir)
-        if job.player_id == player_id and job.status in _ACTIVE_JOB_STATUSES
+        if job.player_id == player_id
+        and job.status in _ACTIVE_JOB_STATUSES
+        and session_ids <= {str(session_id) for session_id in _remaining_session_ids(job)}
     ]
     if not active:
         return None
@@ -2475,6 +2479,9 @@ def generate_postmortems(
 ) -> Dict[str, Any]:
     """Create postmortem parquet(s). Returns immediately with a job_id when work is needed.
 
+    Games that are ready are returned as cached even while another job of the
+    player runs. A running job is reused only when it will build the asked games.
+
     continue_on_error defaults to True for date-range jobs and False for a
     single session_id so one bad club result does not abort a 2025–2026 run.
     """
@@ -2486,28 +2493,6 @@ def generate_postmortems(
     if lookup_session.lower() == "latest":
         lookup_session = ""
     resolved = resolve_player(player_id, session_id=lookup_session or None)
-    active_job = _active_job_for_player(resolved.lancelot_id, directory)
-    if active_job is not None:
-        pending = _remaining_session_ids(active_job)
-        _log(
-            f"reuse generate job {active_job.job_id} player={resolved.lancelot_id} "
-            f"pending={len(pending)}"
-        )
-        return {
-            "player_id": active_job.player_id,
-            "player_license_number": active_job.player_license_number,
-            "requested_id": resolved.requested_id,
-            "status": active_job.status,
-            "job_id": active_job.job_id,
-            "session_id": pending[0] if len(pending) == 1 else None,
-            "cache_file": None,
-            "sessions": list(active_job.results),
-            "pending_session_ids": pending,
-            "count": active_job.progress.get(
-                "total", len(active_job.results) + len(pending)
-            ),
-            "reused_job": True,
-        }
     if continue_on_error is None:
         continue_on_error = date_from is not None or date_to is not None
     sessions = _select_sessions_to_generate(
@@ -2561,6 +2546,30 @@ def generate_postmortems(
             "count": len(cached_results),
         }
         return payload
+
+    asked = {str(entry["session_id"]) for entry in to_build}
+    active_job = _active_job_for_player(resolved.lancelot_id, asked, directory)
+    if active_job is not None:
+        pending = _remaining_session_ids(active_job)
+        _log(
+            f"reuse generate job {active_job.job_id} player={resolved.lancelot_id} "
+            f"pending={len(pending)}"
+        )
+        return {
+            "player_id": active_job.player_id,
+            "player_license_number": active_job.player_license_number,
+            "requested_id": resolved.requested_id,
+            "status": active_job.status,
+            "job_id": active_job.job_id,
+            "session_id": asked.pop() if len(asked) == 1 else None,
+            "cache_file": None,
+            "sessions": list(active_job.results),
+            "pending_session_ids": pending,
+            "count": active_job.progress.get(
+                "total", len(active_job.results) + len(pending)
+            ),
+            "reused_job": True,
+        }
 
     auth = ensure_lancelot_auth()
     job_id = uuid.uuid4().hex

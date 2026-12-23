@@ -272,7 +272,9 @@ class GenerateJobTests(unittest.TestCase):
                 return_value=create.LancelotAuth("token", "246273", "9500754"),
             ),
             patch.object(create, "resolve_player", return_value=resolved),
-            patch.object(create, "_active_job_for_player", return_value=job),
+            patch.object(create, "_select_sessions_to_generate", return_value=[{"session_id": "300001"}]),
+            patch.object(create, "cached_frame_usable", return_value=False),
+            patch.object(create, "_load_jobs_from_store", return_value=[job]),
         ):
             results = [
                 create.generate_postmortems(
@@ -286,6 +288,38 @@ class GenerateJobTests(unittest.TestCase):
         self.assertEqual({result["player_id"] for result in results}, {"136662"})
         self.assertEqual({result["job_id"] for result in results}, {"test-job"})
         self.assertTrue(all(result["reused_job"] for result in results))
+
+    def test_a_running_job_answers_only_for_its_own_games(self):
+        job = self._job()
+        job.player_id, job.session_ids = "246273", ["300001"]
+        resolved = create.ResolvedPlayer("246273", "9500754", "9500754")
+        archived = {"archive_file": "a.parquet", "revision": "r1"}
+
+        def ask(session_id, *, ready):
+            with (
+                tempfile.TemporaryDirectory() as folder,
+                patch.object(create, "initialize_generate_jobs"),
+                patch.object(create, "resolve_player", return_value=resolved),
+                patch.object(create, "ensure_lancelot_auth"),
+                patch.object(create, "_select_sessions_to_generate", return_value=[{"session_id": session_id}]),
+                patch.object(create, "_load_jobs_from_store", return_value=[job]),
+                patch.object(create, "cached_frame_usable", return_value=ready),
+                patch.object(create, "read_cached_frame", return_value=pl.DataFrame({"Board": [1]})),
+                patch.object(create, "_archive_frame", return_value=(archived, None)),
+                patch.object(create, "_start_job_thread") as start,
+            ):
+                create.cache_parquet_path(session_id, "246273", pathlib.Path(folder)).touch()
+                return create.generate_postmortems("9500754", session_id=session_id, cache_dir=pathlib.Path(folder)), start
+
+        result, start = ask("300002", ready=True)
+        self.assertEqual((result["status"], result["session_id"]), ("cached", "300002"))
+        start.assert_not_called()
+        result, start = ask("300002", ready=False)
+        self.assertNotEqual(result["job_id"], "test-job")
+        self.assertEqual(start.call_args.args[0].session_ids, ["300002"])
+        result, start = ask("300001", ready=False)
+        self.assertEqual((result["job_id"], result["session_id"], result["reused_job"]), ("test-job", "300001", True))
+        start.assert_not_called()
 
     def test_cached_generate_does_not_require_lancelot_auth(self):
         resolved = create.ResolvedPlayer(

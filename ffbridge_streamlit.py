@@ -2026,15 +2026,16 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
             gen = pm_api.generate_and_wait(_service_player(player_id), session_id=str(session_id))
         except pm_api.FfbridgeApiClientError as e:
             return _report_failure(e)
-        if gen.get("status") == "error":
-            return _report_failure(
-                gen.get("error") or "Postmortem generate failed."
-            )
+        sid = str(session_id)
+        # The job can build other games of the player too; only this game's row counts.
+        row = next(
+            (r for r in gen.get("results") or gen.get("sessions") or [] if str(r.get("session_id")) == sid),
+            {"status": gen.get("status"), "error": gen.get("error")},
+        )
+        if row.get("status") == "error":
+            return _report_failure(row.get("error") or "Postmortem generate failed.")
         _remember_resolved_player_ids(gen)
-        sid = str(gen.get("session_id") or session_id)
-        results = gen.get("results") or gen.get("sessions") or []
-        row = next((r for r in results if str(r.get("session_id")) == sid), results[0] if results else gen)
-        meta = row.get("meta") if isinstance(row, dict) else None
+        meta = row.get("meta")
         if not meta:
             meta = pm_api.postmortem_meta(_service_player(player_id), sid)
         _apply_lancelot_session_meta(meta)

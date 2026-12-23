@@ -190,6 +190,30 @@ class StreamlitLancelotRoutingTests(unittest.TestCase):
         self.assertEqual(state["report_error"], "writer generation failed")
         show_error.assert_called_once_with("writer generation failed")
 
+    def test_the_heading_never_comes_from_another_game(self):
+        other = {"session_id": "300001", "status": "error", "error": "300001 failed", "meta": {"player_direction": "W"}}
+        state = SessionState(player_id="9500754", game_urls_d={"9500754": {300749: {}}}, debug_mode=False)
+        with (
+            patch.object(app.st, "session_state", state),
+            patch.object(app.st, "spinner", side_effect=lambda *_a, **_k: nullcontext()),
+            patch.object(app.st, "error") as show_error,
+            patch.object(app, "populate_game_urls_for_player", return_value=True),
+            patch.object(app.pm_api, "generate_and_wait", return_value={"status": "completed", "results": [other]}),
+            patch.object(
+                app.pm_api, "postmortem_meta", return_value={"session_id": "300749", "player_direction": "N"}
+            ) as own_meta,
+            patch.object(app.pm_api, "postmortem_dataframe", return_value=pl.DataFrame({"Pct_NS": [0.5]})),
+            patch.object(app, "filter_dataframe", return_value=pl.DataFrame({"Pct_NS": [0.5]})),
+            patch.object(app, "_ensure_game_results_url"),
+            patch.object(app, "set_session_self_table"),
+        ):
+            failed = app._change_game_state_lancelot("9500754", 300749)
+
+        self.assertFalse(failed)
+        show_error.assert_not_called()
+        own_meta.assert_called_once_with("license:9500754", "300749")
+        self.assertEqual((state["player_direction"], state["session_id"]), ("N", 300749))
+
     def test_deferred_report_failure_does_not_immediately_rerun(self):
         state = SessionState(
             player_id="9500754",
