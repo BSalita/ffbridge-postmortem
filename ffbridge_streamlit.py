@@ -2797,6 +2797,11 @@ def render_replay_section_for_session(source: str, pdf_assets: list) -> None:
                           pdf_assets)
 
 
+# Visitors type SQL on this page, so it works on the session's own tables only: DuckDB opens no file, no other
+# database and no extension, and SQL can't change the settings back.
+SESSION_DUCKDB_CONFIG = {'enable_external_access': 'false', 'lock_configuration': 'true'}
+
+
 def get_session_duckdb_connection():
     """Legacy function - use app.get_session_duckdb_connection instead"""
     if 'app' in st.session_state:
@@ -2804,7 +2809,7 @@ def get_session_duckdb_connection():
     else:
         # Fallback for backward compatibility
         if 'con' not in st.session_state or st.session_state.con is None:
-            st.session_state.con = duckdb.connect()
+            st.session_state.con = duckdb.connect(config=SESSION_DUCKDB_CONFIG)
             print(f"Created new DuckDB connection for session")
         return st.session_state.con
 
@@ -2854,6 +2859,12 @@ class FFBridgeApp(PostmortemBase):
     def __init__(self):
         super().__init__()
         # App-specific initialization
+
+    def get_session_duckdb_connection(self):
+        """The session's connection (SESSION_DUCKDB_CONFIG). PostmortemBase opens it through this method too."""
+        if st.session_state.get('db_connection') is None:
+            st.session_state.db_connection = duckdb.connect(config=SESSION_DUCKDB_CONFIG)
+        return st.session_state.db_connection
 
     def render_score_source(self, pdf_assets: list) -> None:
         """Where the pair's score came from (mlBridgeScoreSourceReport)."""
