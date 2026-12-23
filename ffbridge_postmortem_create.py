@@ -556,6 +556,20 @@ def ensure_lancelot_auth(*, force: bool = False) -> LancelotAuth:
         return auth
 
 
+def _signed_in(call: Callable[[str], Any], token: Optional[str] = None) -> Any:
+    """``call(token)``; when FFBridge no longer accepts the token, once more with a new sign-in."""
+    token = token or ensure_lancelot_auth().token
+    try:
+        return call(token)
+    except requests.HTTPError as error:
+        if error.response is None or error.response.status_code != 401:
+            raise
+    current = ensure_lancelot_auth()
+    if current.token == token:
+        current = ensure_lancelot_auth(force=True)
+    return call(current.token)
+
+
 def _id_text(value: Any) -> str:
     text = str(value or "").strip()
     if text.endswith(".0"):
@@ -695,7 +709,7 @@ def resolve_player(
             return resolved
 
     if number.isdigit() and kind in (None, "license"):
-        items = mlBridgeFFLib.search_persons(number, token)
+        items = _signed_in(lambda current: mlBridgeFFLib.search_persons(number, current), token)
         if len(items) == 1:
             item = items[0]
             license_number = str(item.get("ffbId") or "")
@@ -1044,7 +1058,7 @@ def _person_name_parts(license_number: str) -> Tuple[str, str]:
     """(last name, first name) for a license, for organizer pages that list players by name only."""
     key = _norm_digits(license_number)
     if key not in _person_name_cache:
-        items = mlBridgeFFLib.search_persons(key, ensure_lancelot_auth().token)
+        items = _signed_in(lambda token: mlBridgeFFLib.search_persons(key, token))
         match = next((item for item in items if _norm_digits(item.get("ffbId")) == key), None)
         if match is None:
             raise ValueError(f"No FFBridge person with license {license_number}")
@@ -1082,7 +1096,7 @@ def list_source_sessions(
         token = token or auth.token
         if resolved.lancelot_id != auth.lancelot_id:
             raise
-        source_sessions = fetch_logged_in_source_sessions(token)
+        source_sessions = _signed_in(fetch_logged_in_source_sessions, token)
     else:
         # The index is only as new as its last build; add what FFBridge has published since.
         try:
@@ -1185,7 +1199,7 @@ def resolve_player_query(
     if query.isdigit() or ":" in query:
         return resolve_player(query, token=current.token), None
 
-    people = mlBridgeFFLib.search_persons(query, current.token)
+    people = _signed_in(lambda token: mlBridgeFFLib.search_persons(query, token), current.token)
     wanted = _normalized_person_name(query)
     exact = [
         person
