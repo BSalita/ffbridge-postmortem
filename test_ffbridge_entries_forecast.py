@@ -1,4 +1,8 @@
+import os
+import pathlib
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import polars as pl
@@ -45,6 +49,30 @@ class NameTests(unittest.TestCase):
     def test_name_key_ignores_order_case_and_accents(self):
         self.assertEqual(ep.normalize_name("SALITA Robert"), ep.normalize_name("robert salita"))
         self.assertEqual(ep.normalize_name("Hélène Brâmi"), ep.normalize_name("BRAMI Helene"))
+
+
+class ServiceResultsTests(unittest.TestCase):
+    """The service's own Elo file: read once for all entry lists, and again when it is replaced."""
+
+    ENTRIES = [["0011", "0012"], ["0021", "0022"], ["0031", "0032"]]
+
+    def test_the_players_are_read_once_for_an_elo_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "elo.results.parquet"
+            _results().collect().write_parquet(path)
+            read = ep._player_long
+            with patch.dict(os.environ, {"FFBRIDGE_ELO_RESULTS": str(path)}), patch.object(ep, "_all_players", None), \
+                    patch.object(ep, "_player_long", side_effect=read) as reads:
+                for day, read_now in (("2026-11-10", 1), ("2026-11-17", 0), ("2026-10-23", 1), ("2026-11-17", 0)):
+                    expected = ep.forecast_entries(self.ENTRIES, day, results=_results(), sims=200)
+                    before = reads.call_count
+                    self.assertEqual(ep.forecast_entries(self.ENTRIES, day, sims=200), expected)
+                    self.assertEqual(reads.call_count - before, read_now, day)
+
+                newer = pl.concat([_results().collect(), pl.DataFrame([_row("t10", "2026-11-05", "31", "32", 2500.0, 2500.0)])])
+                newer.write_parquet(path)
+                rows = ep.forecast_entries(self.ENTRIES, "2026-11-17", sims=200)["rows"]
+                self.assertTrue(rows[0]["Pair"].startswith("Name31"))
 
 
 class PredictEntriesTests(unittest.TestCase):

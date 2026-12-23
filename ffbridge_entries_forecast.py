@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass
 from datetime import date as Date
@@ -319,6 +320,33 @@ def _pair_sessions(long: pl.DataFrame, pairs: Sequence[Tuple[str, str]]) -> Dict
             if pair[0] in present and pair[1] in present:
                 counts[pair] += 1
     return counts
+
+
+_all_players: Optional[Tuple[Tuple[str, int, int], str, pl.DataFrame, PlayerIndex]] = None
+_all_players_lock = threading.Lock()
+
+
+def _players_before(day: str) -> Tuple[pl.DataFrame, PlayerIndex]:
+    """Player rows (key, session) and index of the service's Elo results before ``day``.
+
+    An entry list is for a day after the newest game, so all results count. Those
+    are read once for each Elo file.
+    """
+    global _all_players
+    path = sp._elo_results_path()
+    results = sp._lancelot_results()
+    file = path.stat()
+    version = str(path), file.st_mtime_ns, file.st_size
+    with _all_players_lock:
+        if _all_players is None or _all_players[0] != version:
+            newest = results.select(sp._ELO_DAY.max()).collect().item()
+            if newest is not None and newest < day:
+                long = _player_long(results, day)
+                _all_players = version, newest, long.select("key", "session"), PlayerIndex(_player_table(long))
+        if _all_players is not None and _all_players[0] == version and _all_players[1] < day:
+            return _all_players[2:]
+    long = _player_long(results, day)
+    return long, PlayerIndex(_player_table(long))
 
 
 # ---------------------------------------------------------------------------
@@ -598,8 +626,10 @@ def forecast_entries(
     day = _parse_day(on_date)
     if results is None:
         results = sp._lancelot_results()
-    long = _player_long(results, day)
-    index = PlayerIndex(_player_table(long))
+        long, index = _players_before(day)
+    else:
+        long = _player_long(results, day)
+        index = PlayerIndex(_player_table(long))
 
     parsed = [_entry_players(entry) for entry in entries]
     orientations = [orientation for _, orientation, _ in parsed]
