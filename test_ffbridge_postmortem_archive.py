@@ -408,6 +408,33 @@ class NormalizedArchiveTests(unittest.TestCase):
             )
             self.assertEqual(sorted(report["MP_DD_Pct_Declarer"].to_list()), [0.4, 0.6])
 
+    def test_varying_declarer_matchpoints_are_stored_by_result_or_left_empty(self):
+        """Per result in a new layout; empty in a layout that has them per board."""
+        column = "MP_DD_Score_Declarer"
+        for table, expected in (("results", [1.0, 4.0]), ("boards", [None, None])):
+            with self.subTest(table=table), tempfile.TemporaryDirectory() as tmp:
+                production = pathlib.Path(tmp) / "production"
+                root = pathlib.Path(tmp) / "archive"
+                seed = pathlib.Path(tmp) / "seed"
+                source = _session_frame().with_columns(pl.Series(column, [1.0, 4.0]))
+                archive.archive_session(
+                    source.with_columns(pl.lit(2.5).alias(column)), "100", archive_dir=root
+                )
+                normalized.build_normalized_subset(root, seed)
+                normalized.initialize_hierarchical_layout(production, seed / "metadata.json")
+                path = production / "metadata.json"
+                metadata = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(metadata["column_mapping"][column]["table"], "results")
+                metadata["column_mapping"][column]["table"] = table
+                path.write_text(json.dumps(metadata), encoding="utf-8")
+                normalized.write_hierarchical_session(
+                    source, session_id="101", revision="r", output_dir=production
+                )
+                report = normalized.normalized_player_report(
+                    production, session_id="101", player_ids=["10"], columns=["Board", column]
+                )
+                self.assertEqual(sorted(report[column].to_list(), key=str), expected)
+
 
 def _lead_frame() -> pl.DataFrame:
     return _session_frame().with_columns(

@@ -72,8 +72,12 @@ DEAL_CHECK_MAPPING_ENTRY = {
 # Seed sessions can look board-invariant when every table plays the same
 # contract, and the DD_ prefix would otherwise pack lead scores into the
 # boards double_dummy struct.
+# Matchpoints of the declaring side. Until 2026-12 mlBridge gave one number to the
+# whole board, so existing archives map them to the boards table.
+DECLARER_MATCHPOINT_COLUMNS = ("MP_DD_Score_Declarer", "MP_EV_Max_Declarer")
 RESULT_ONLY_COLUMNS = frozenset(
     {
+        *DECLARER_MATCHPOINT_COLUMNS,
         "Section_Name",
         "MP_DD_Pct_Declarer",
         "MP_EV_Max_Pct_Declarer",
@@ -530,6 +534,15 @@ def prepare_hierarchical_session(
     ).with_columns(
         pl.lit(str(session_id)).alias("session_id")
     ).with_row_index("_result_row_id")
+    # They differ from table to table now. A layout that maps them to the boards
+    # table cannot hold that, so they are stored empty there; the same values are in
+    # MP_DD_Score_NS/EW and MP_EV_Max_NS/EW, by the side that declared.
+    canonical = canonical.with_columns(
+        pl.lit(None, dtype=canonical.schema[column]).alias(column)
+        for column in DECLARER_MATCHPOINT_COLUMNS
+        if column in canonical.columns
+        and mapping.get(column, {}).get("table") == "boards"
+    )
     expected = set(mapping) - {"session_id", "_result_row_id"}
     present = set(canonical.columns)
     missing = sorted(expected - present)
