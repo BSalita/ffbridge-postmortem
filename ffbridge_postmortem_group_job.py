@@ -3,8 +3,9 @@
 The website loads a session once and runs every favorite against that frame.
 This job does the same work in a background thread. Callers get a job id
 immediately, then poll status and read finished favorites while the rest
-are still running. A finished group is cached by player, session, group,
-and the SQL that was run, so the same postmortem returns on the next start.
+are still running. A finished group is cached by player, session, version of
+the game's data, group, row limit, and the SQL that was run, so the same
+postmortem returns on the next start until the results change.
 """
 
 from __future__ import annotations
@@ -55,13 +56,18 @@ def _cache_pointer(cache_dir: pathlib.Path, cache_key: str) -> pathlib.Path:
     return _store_dir(cache_dir) / f"cache-{cache_key}.json"
 
 
-def _cache_key(player_id: str, session_id: str, group: str, statements: List[Dict[str, str]]) -> str:
+def _cache_key(
+    player_id: str,
+    session_id: str,
+    data_version: str,
+    group: str,
+    limit: int,
+    statements: List[Dict[str, str]],
+) -> str:
     digest = hashlib.sha256()
-    digest.update(player_id.encode())
-    digest.update(b"\0")
-    digest.update(session_id.encode())
-    digest.update(b"\0")
-    digest.update(group.encode())
+    for part in (player_id, session_id, data_version, group, str(limit)):
+        digest.update(part.encode())
+        digest.update(b"\0")
     for statement in statements:
         digest.update(b"\0")
         digest.update(statement["id"].encode())
@@ -274,7 +280,10 @@ def start_run_group(
         raise ValueError("player_id, session_id, and group are required")
     normalized = _normalize_statements(statements)
     directory = pathlib.Path(cache_dir) if cache_dir is not None else svc.CACHE_DIR
-    key = _cache_key(player, session, group_id, normalized)
+    row_limit = _clamp_limit(limit)
+    key = _cache_key(
+        player, session, svc.data_version(player, session), group_id, row_limit, normalized
+    )
     with _LOCK:
         running = _inflight_locked(key)
         if running is not None and not force:
@@ -296,7 +305,7 @@ def start_run_group(
             "group_alias": group_alias or group_id,
             "cache_key": key,
             "statements": normalized,
-            "limit": _clamp_limit(limit),
+            "limit": row_limit,
             "done": 0,
             "total": len(normalized),
             "sections": [],

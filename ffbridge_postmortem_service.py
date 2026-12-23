@@ -400,6 +400,17 @@ def _own_newer_file(player_id: str, session_id: str) -> Optional[pathlib.Path]:
     return path if create.cached_frame_usable(path) else None
 
 
+def data_version(player_id: str, session_id: str) -> str:
+    """Differs whenever ``load_postmortem`` would read other data for this game."""
+    own = _own_cache_file(player_id, session_id)
+    stored = normalized.newest_copy(HIERARCHICAL_DIR, session_id)
+    try:
+        flat = archive.resolve_archived_session(session_id).name
+    except FileNotFoundError:
+        flat = None
+    return json.dumps([stored and stored["revision"], flat, own and own.stat().st_mtime_ns])
+
+
 def _rebuilt_cache_file(player_id: str, session_id: str) -> pathlib.Path:
     """The player's cache file for a session whose archived copies can't be used."""
     path = _own_cache_file(player_id, session_id)

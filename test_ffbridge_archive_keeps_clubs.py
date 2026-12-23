@@ -11,6 +11,7 @@ import polars as pl
 
 import ffbridge_postmortem_archive as archive
 import ffbridge_postmortem_create as create
+import ffbridge_postmortem_group_job as group_job
 import ffbridge_postmortem_normalized as normalized
 import ffbridge_postmortem_service as service
 
@@ -127,6 +128,26 @@ class ArchiveKeepsClubsTests(unittest.TestCase):
         self._open("10", _club(10, contract="4S"))
         frame, _ = service.load_postmortem("12", "100")
         self.assertEqual(frame["Contract"].to_list(), ["4S", "4S"])
+
+    def _report(self, limit: int = 10) -> tuple[bool, list]:
+        statements = [{"id": "a", "title": "a", "sql": "SELECT Pct_NS FROM self WHERE Boards_I_Played"}]
+        job = group_job.start_run_group("10", "100", "Summarize", statements, limit=limit, cache_dir=self.cache)
+        deadline = time.time() + 20
+        while group_job.run_group_status(job["job_id"])["status"] != "done":
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+        rows = group_job.run_group_result(job["job_id"])["sections"][0]["rows"]
+        return job["cached"], [row["Pct_NS"] for row in rows]
+
+    def test_a_finished_report_is_not_reused_for_newer_results(self):
+        self._archive(_club(10, pct=0.5), age=3600)
+        self.assertEqual(self._report(), (False, [0.5, 0.5]))
+        self.assertEqual(self._report(), (True, [0.5, 0.5]))
+        self.assertEqual(self._report(limit=1), (False, [0.5]))
+        self._archive(_club(10, pct=0.6), age=600)
+        self.assertEqual(self._report(), (False, [0.6, 0.6]))
+        _club(10, pct=0.7).write_parquet(create.cache_parquet_path("100", "10", self.cache))
+        self.assertEqual(self._report(), (False, [0.7, 0.7]))
 
     def test_the_flat_archive_keeps_the_fuller_copy_too(self):
         with (
