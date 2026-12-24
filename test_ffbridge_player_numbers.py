@@ -123,7 +123,7 @@ class PlayerNumberTests(unittest.TestCase):
 
         with (
             patch.object(create, "fetch_other_player_source_sessions", return_value=[{"session_id": "101", "date": "2026-08-01"}]),
-            patch.object(create, "live_sessions_since_index", return_value=[]),
+            patch.object(create, "live_sessions_since_index", return_value=([], [])),
             patch.object(create.bridgeplus, "gap_session_entries", return_value=[]),
             patch.object(create.bridgeinter, "gap_session_entries", return_value=[]),
             patch.object(create, "build_lancelot_session_mldf", side_effect=build),

@@ -986,14 +986,14 @@ def fetch_other_player_source_sessions(
 
 LIVE_SINCE_INDEX_TTL_S = 600.0
 LIVE_SINCE_INDEX_CLUB_DAYS = 90
-_live_since_index_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_live_since_index_cache: Dict[str, Tuple[float, List[Dict[str, Any]], List[str]]] = {}
 
 
 def live_sessions_since_index(
     resolved: ResolvedPlayer,
     index_sessions: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    """Games FFBridge published after the player-session index was built.
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(games FFBridge published after the player-session index was built, what could not be read).
 
     The index is rebuilt only with the Elo data, so a player's newer games are
     missing from it. This runs the latest-game scan (configured simultaneous
@@ -1002,12 +1002,12 @@ def live_sessions_since_index(
     index entry. Cached per player for 10 minutes.
     """
     if not resolved.license_number:
-        return []
+        return [], []
     key = resolved.lancelot_id
     now = time.monotonic()
     hit = _live_since_index_cache.get(key)
     if hit is not None and hit[0] > now:
-        return hit[1]
+        return hit[1:]
 
     import ffbridge_player_game_service as player_games  # imports this module
 
@@ -1024,7 +1024,11 @@ def live_sessions_since_index(
         first_only=False,
         resolved=resolved,
         display_name=None,
+        skip_unknown_clubs=True,
     )
+    unread = [f"games of club {row['club_name'] or row['club_code']}" for row in result["club_errors"]]
+    listed = {str(game["session_id"]) for game in result["games"]}
+    unread += [f"game of {row['date']}" for row in result["game_errors"] if str(row["session_id"]) not in listed]
     rows = []
     for game in result["games"]:
         day = str(game.get("date") or "")[:10]
@@ -1047,8 +1051,8 @@ def live_sessions_since_index(
                 "listing_source": "live Lancelot lookup since the player-session index",
             }
         )
-    _live_since_index_cache[key] = (now + LIVE_SINCE_INDEX_TTL_S, rows)
-    return rows
+    _live_since_index_cache[key] = (now + LIVE_SINCE_INDEX_TTL_S, rows, unread)
+    return rows, unread
 
 
 _person_name_cache: Dict[str, Tuple[str, str]] = {}
@@ -1082,9 +1086,11 @@ def list_source_sessions(
     FFBridge published after the index was built, and organizer (Bridge+,
     BridgeInterNet) games it has not published yet. An addition that fails,
     sign-in included, is logged and the indexed games are still listed.
+    "incomplete" is there only when newer games could not be read in full, and says which.
     """
     resolved = resolve_player(player_id, token=token)
     directory = pathlib.Path(cache_dir) if cache_dir is not None else DEFAULT_CACHE_DIR
+    unread: List[str] = []
     try:
         source_sessions = fetch_other_player_source_sessions(
             resolved.lancelot_id,
@@ -1100,10 +1106,10 @@ def list_source_sessions(
     else:
         # The index is only as new as its last build; add what FFBridge has published since.
         try:
-            live = live_sessions_since_index(resolved, source_sessions)
+            live, unread = live_sessions_since_index(resolved, source_sessions)
         except Exception as exc:  # additive: never hide the indexed games
             _log(f"Live lookup of games since the player-session index failed: {exc!r}")
-            live = []
+            live, unread = [], ["newest games"]
         known = {row["session_id"] for row in source_sessions}
         source_sessions = [*source_sessions, *(row for row in live if row["session_id"] not in known)]
     sessions = []
@@ -1163,6 +1169,7 @@ def list_source_sessions(
         "requested_id": resolved.requested_id,
         "sessions": sessions,
         "count": len(sessions),
+        **({"incomplete": f"FFBridge's {' and '.join(unread)} could not be read just now. A newer game may be missing."} if unread else {}),
     }
 
 

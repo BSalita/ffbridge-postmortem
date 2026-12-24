@@ -96,6 +96,10 @@ class ArchivePlayersTests(unittest.TestCase):
         with patch.object(service.os, "replace", side_effect=PermissionError("in use")):
             self.assertEqual(sorted(self._games()), ["101", "102"])
         self.assertEqual([path.name for path in self.production.iterdir() if "players" in path.name], [])
+        # A folder that can't be written refuses the clearing up as well.
+        refused = PermissionError("read-only")
+        with patch.object(pathlib.Path, "write_bytes", side_effect=refused), patch.object(pathlib.Path, "unlink", side_effect=refused):
+            self.assertEqual(sorted(self._games(new_process=True)), ["101", "102"])
 
 
 if __name__ == "__main__":

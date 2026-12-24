@@ -504,8 +504,9 @@ class OneBadGameTests(unittest.TestCase):
 
     def test_a_bad_game_does_not_hide_the_others_in_the_list_of_games(self):
         self._break_two_games()
-        listed = create.live_sessions_since_index(ANN, [])
+        listed, unread = create.live_sessions_since_index(ANN, [])
         self.assertEqual([row["session_id"] for row in listed], ["104", "103", "101"])
+        self.assertEqual(unread, ["game of 2026-12-02"])
         self.assertEqual({row["club"] for row in listed}, {"Club Invented"})
 
     def test_the_latest_game_and_today_s_games(self):
@@ -527,6 +528,63 @@ class OneBadGameTests(unittest.TestCase):
         self.personal = {**dict.fromkeys(self.rows, self.ann), "102": requests.ConnectionError("no connection")}
         with self.assertRaises(requests.ConnectionError):
             self._lookup()
+
+    def test_no_connection_for_the_details_is_not_tried_for_every_game(self):
+        with patch.object(create.mlBridgeFFLib, "get_session_ranking", side_effect=requests.ReadTimeout("30 s")) as ranking:
+            with self.assertRaises(requests.Timeout):
+                self._lookup()
+        self.assertEqual(ranking.call_count, 1)
+
+
+class UnknownClubTests(unittest.TestCase):
+    """Ann played at two clubs; FFBridge has no group of 5000009 in its current season."""
+
+    def setUp(self):
+        self.groups = {"77": {"group_id": "77", "season_id": 9, "club_id": "1", "club_migration_id": "2", "club_code": "5000001", "club_name": "Club Invented"}}
+        session = {"session_id": "104", "date": create.datetime.now().date().isoformat(), "session_label": "Tournoi", **self.groups["77"]}
+        ann = _pair(1, 55.5, 1, (500, "Ann", "INVENTED"), (501, "Ben", "INVENTED"))
+        self.index = [
+            {"session_id": str(number), "date": session["date"], "organization_id": club, "club": f"Club {club}"}
+            for number, club in ((90, "5000009"), (91, "5000001"))
+        ]
+        create._live_since_index_cache.clear()
+        self.addCleanup(create._live_since_index_cache.clear)
+        for patcher in (
+            patch.object(games, "_club_catalog", return_value=list(self.groups.values())),
+            patch.object(games, "_direct_group", side_effect=lambda token: self.groups.get(token)),
+            patch.object(games, "_club_sessions", side_effect=lambda clubs, errors: [session] if clubs else []),
+            patch.object(games, "_indexed_baseline", return_value=self.index[0]),
+            patch.object(games, "_simultaneous_sessions", return_value=[]),
+            patch.object(games, "_personal_ranking", side_effect=lambda number, _: ann if number == "104" else None),
+            patch.object(games, "_session_club_context", return_value={}),
+            patch.object(create.mlBridgeFFLib, "get_session_ranking", return_value=[ann]),
+            patch.object(create, "ensure_lancelot_auth", return_value=create.LancelotAuth("t", "1", "9999999")),
+            patch.object(create, "resolve_player_query", return_value=(ANN, "INVENTED Ann")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_an_unknown_club_does_not_hide_the_games_of_the_others(self):
+        listed, unread = create.live_sessions_since_index(ANN, self.index)
+        self.assertEqual(([row["session_id"] for row in listed], unread), (["104"], ["games of club 5000009"]))
+        with patch.object(create, "resolve_player", return_value=ANN), patch.object(
+            create, "fetch_other_player_source_sessions", return_value=self.index
+        ), patch.object(create.bridgeplus, "gap_session_entries", return_value=[]), patch.object(
+            create.bridgeinter, "gap_session_entries", return_value=[]
+        ), patch.object(create, "_person_name_parts", return_value=("INVENTED", "Ann")), patch.object(create, "cached_frame_usable", return_value=False):
+            answer = create.list_source_sessions("500")
+        self.assertEqual({row["session_id"] for row in answer["sessions"]}, {"104", "91", "90"})
+        self.assertEqual(answer["incomplete"], "FFBridge's games of club 5000009 could not be read just now. A newer game may be missing.")
+
+    def test_a_club_that_answers_with_an_error_does_not_hide_the_others_either(self):
+        real = games.resolve_clubs
+        with patch.object(games, "resolve_clubs", side_effect=lambda clubs: real(clubs) if clubs == ["5000001"] else (_ for _ in ()).throw(_http_error(500))):
+            listed, unread = create.live_sessions_since_index(ANN, self.index)
+        self.assertEqual(([row["session_id"] for row in listed], unread), (["104"], ["games of club 5000009"]))
+
+    def test_a_club_that_the_visitor_names_must_exist(self):
+        with self.assertRaisesRegex(ValueError, "Unknown current-season FFBridge club '5000009'"):
+            games.last_game("9000001", ["5000001", "5000009"])
 
 
 if __name__ == "__main__":

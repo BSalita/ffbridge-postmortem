@@ -406,15 +406,31 @@ def _indexed_baseline(resolved: create.ResolvedPlayer) -> Dict[str, Any]:
     return rows[0]
 
 
+def _known_clubs(clubs: List[str], errors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The groups of the clubs that FFBridge knows; ``errors`` names the others."""
+    _club_catalog()  # an error here is about FFBridge, not about one club
+    groups: Dict[str, Dict[str, Any]] = {}
+    for club in clubs:
+        try:
+            groups.update((row["group_id"], row) for row in resolve_clubs([club]))
+        except (ValueError, requests.HTTPError) as exc:
+            create._log(f"FFBridge club {club}: {exc!r}")
+            errors.append(
+                {"error": "club_not_found", "club_code": club, "club_name": None, "group_id": None, "detail": str(exc)}
+            )
+    return list(groups.values())
+
+
 def _candidate_sessions(
     resolved: create.ResolvedPlayer,
     *,
     target_date: Optional[str],
     clubs: Optional[List[str]],
     club_errors: Optional[List[Dict[str, Any]]] = None,
+    skip_unknown_clubs: bool = False,
 ) -> List[Dict[str, Any]]:
     today = date.today().isoformat()
-    club_rows = resolve_clubs(clubs)
+    club_rows = _known_clubs(clubs, club_errors) if clubs and skip_unknown_clubs else resolve_clubs(clubs)
     club_sessions = (
         _club_sessions(club_rows, errors=club_errors) if club_rows else []
     )
@@ -680,12 +696,15 @@ def _lookup(
     first_only: bool,
     resolved: Optional[create.ResolvedPlayer] = None,
     display_name: Optional[str] = None,
+    skip_unknown_clubs: bool = False,
 ) -> Dict[str, Any]:
     """The player's games, newest first; only the newest with ``first_only``.
 
     One game that can't be read never hides the others: it is listed without its
     details, or left out if FFBridge can't even tell whether the player played it.
     ``game_errors`` names it in both cases, and ``coverage_complete`` is False.
+    A club that can't be found is an error, as the caller named it; with
+    ``skip_unknown_clubs`` it is left out and named in ``club_errors``.
     """
     query = str(player or "").strip()
     if not query:
@@ -706,6 +725,7 @@ def _lookup(
         target_date=target_date,
         clubs=clubs,
         club_errors=club_errors,
+        skip_unknown_clubs=skip_unknown_clubs,
     ):
         try:
             ranking = _personal_ranking(
@@ -722,6 +742,8 @@ def _lookup(
             continue
         try:
             games.append(_game(candidate, ranking, resolved))
+        except (requests.ConnectionError, requests.Timeout):
+            raise  # not this game's fault, and every further game could wait as long
         except Exception as exc:
             game_errors.append(_game_error(candidate, "game_details_error", exc))
             games.append(_game_without_details(candidate, ranking, resolved, display_name))

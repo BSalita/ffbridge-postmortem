@@ -728,12 +728,13 @@ def _store_copy_players(players: pl.DataFrame, path: pathlib.Path) -> None:
     players.write_parquet(table, compression="zstd")
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        temporary.write_bytes(hashlib.sha256(table.getvalue()).digest() + table.getvalue())
-        os.replace(temporary, path)
+        try:
+            temporary.write_bytes(hashlib.sha256(table.getvalue()).digest() + table.getvalue())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)  # can fail as well, on a folder that can't be written
     except OSError as exc:  # the answer doesn't need the file
         print(f"[ffbridge-postmortem] {path} not written: {exc!r}", flush=True)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _hierarchical_player_sessions() -> pl.DataFrame:
