@@ -133,6 +133,82 @@ class SpreadAndConfidenceTests(unittest.TestCase):
         self.assertEqual(pair["Boards"], 2)
 
 
+def _ranking(*rows: tuple, club: str | None = None, table: int | None = None) -> pl.DataFrame:
+    """FFBridge's ranking: (score, place, direction, section) of each pair. Its players are numbered 1 and 2, 3 and 4, ..."""
+    return pl.DataFrame(
+        {
+            "sessionScore": [row[0] for row in rows],
+            "rank": [row[1] for row in rows],
+            "simultaneousId": [club] * len(rows),
+            "orientation": [row[2] for row in rows],
+            "section": [row[3] for row in rows],
+            "tableNumber": [table] * len(rows),
+            "team_player1_id": range(1, 2 * len(rows), 2),
+            "team_player2_id": range(2, 2 * len(rows) + 1, 2),
+        },
+        schema_overrides={"simultaneousId": pl.Utf8, "tableNumber": pl.Int64},
+    )
+
+
+def _tables(*tables: tuple) -> pl.DataFrame:
+    """One board: the North player, the East player and the predicted North-South score at each table."""
+    return pl.DataFrame(
+        [
+            {
+                "Board": 1, "section_name": "A", "Pair_Number_NS": number, "Pair_Number_EW": number, "Player_ID_N": north,
+                "Player_ID_S": north + 1, "Player_ID_E": east, "Player_ID_W": east + 1, "Pct_NS_Pred": predicted,
+            }
+            for number, (north, east, predicted) in enumerate(tables, 1)
+        ]
+    )
+
+
+class PlacesTests(unittest.TestCase):
+    def test_a_list_for_each_direction(self):
+        """The prediction is placed in the list that FFBridge's place comes from. The club place counts both directions."""
+        ranking = _ranking((60.0, 1, "NS", "A"), (40.0, 2, "NS", "A"), (62.0, 1, "EW", "A"), (38.0, 2, "EW", "A"), table=1)
+        ranked = predictions.ranking_rows(_tables((1, 5, 0.55), (3, 7, 0.39)), ranking)
+        columns = ["Orientation", "Direction_Rank", "Direction_Pairs", "Club_Rank", "Global_Scratch_Rank", "Global_Scratch_Rank_Pred", "Rank_Diff"]
+        self.assertEqual(
+            ranked.select(columns).rows(),
+            [("EW", 1, 2, 1, 1, 1, 0), ("NS", 1, 2, 2, 1, 1, 0), ("NS", 2, 2, 3, 2, 2, 0), ("EW", 2, 2, 4, 2, 2, 0)],
+        )
+        attached = predictions._broadcast_ranks(_tables((1, 5, 0.55), (3, 7, 0.39)), ranked)
+        self.assertEqual(attached.select("Direction_Rank_NS", "Direction_Rank_EW", "Direction_Pairs_NS").rows(), [(1, 1, 2), (2, 2, 2)])
+
+    def test_every_pair_of_the_club_is_counted(self):
+        """FFBridge names no tables for many clubs, and two sections have the same table numbers."""
+        rows = [(60.0, 1, "NS", "A"), (55.0, 2, "NS", "B"), (45.0, 3, "NS", "A"), (52.0, 4, "EW", "A"), (48.0, 5, "EW", "B")]
+        rows = [(score, 1 + sum(other[0] > score for other in rows), direction, section) for score, _, direction, section in rows]
+        for table in (None, 1):
+            with self.subTest(table=table):
+                ranked = predictions.ranking_rows(_tables((1, 7, 0.5), (3, 9, 0.5), (5, 9, 0.5)), _ranking(*rows, club="home", table=table))
+                self.assertEqual(ranked["Club_Rank"].to_list(), [1, 2, 3, 4, 5])
+                # 50 among the percentages of the four other pairs
+                self.assertEqual(ranked["Global_Scratch_Rank_Pred"].to_list(), [3, 3, 3, 4, 4])
+                self.assertEqual(ranked["Direction_Rank"].null_count(), 5)
+
+    def test_a_club_with_more_than_a_hundred_pairs(self):
+        """Only the last pair has a predicted score."""
+        rows = [(70 - place / 10, place, "NS", "A") for place in range(1, 121)]
+        ranked = predictions.ranking_rows(_tables((239, 1001, 0.56)), _ranking(*rows))
+        self.assertEqual(ranked["Club_Rank"].to_list(), list(range(1, 121)))
+        self.assertEqual(ranked["Global_Scratch_Pct_Pred"].to_list(), [None] * 119 + [56.0])
+
+    def test_a_tie_in_the_club_is_one_that_ffbridge_counts(self):
+        """Its place in the whole game tells which of two equal percentages is better."""
+        ranking = _ranking((52.97, 23, "NS", "A"), (52.97, 24, "EW", "A"), (52.96, 24, "NS", "A"), club="home")
+        ranked = predictions.ranking_rows(_tables((1, 3, 0.5)), ranking)
+        self.assertEqual(ranked.sort("Left_Id")["Club_Rank"].to_list(), [1, 2, 2])
+
+    def test_a_pair_that_is_listed_twice_adds_no_boards(self):
+        ranking = _ranking((60.0, 1, "NS", "A"), (50.0, 2, "NS", "A"), (40.0, 3, "EW", "A"), club="home")
+        ranking = ranking.with_columns(team_player1_id=pl.Series([1, 1, 5]), team_player2_id=pl.Series([2, 2, 6]))
+        boards = _tables((1, 5, 0.5))
+        attached = predictions._broadcast_ranks(boards, predictions.ranking_rows(boards, ranking))
+        self.assertEqual((attached.height, attached["Club_Rank_NS"][0], attached["Club_Rank_EW"][0]), (1, None, 3))
+
+
 class RankingTests(unittest.TestCase):
     def test_club_ranks_then_global_ranks_and_actual_minus_pred_diffs(self):
         ranking = pl.DataFrame(

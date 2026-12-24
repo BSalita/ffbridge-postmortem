@@ -1,8 +1,12 @@
 """Session predictions and pair rankings for the FFBridge postmortem.
 
-Club rank is the place among pairs at the same club. Predicted club rank
-is the place of the pair's predicted session percentage among those pairs.
-Pairs with the same predicted percentage share a place. ``Global_Scratch_Rank``
+Club rank is the place among pairs at the same club, both directions
+together. Predicted club rank is the place of the pair's predicted session
+percentage among those pairs. Pairs with the same predicted percentage share
+a place. FFBridge ranks most games of one club in a list for each direction:
+``Direction_Rank`` of ``Direction_Pairs`` is the place in that list, which is
+also ``Global_Scratch_Rank`` there, and the prediction is then placed in the
+same list. ``Global_Scratch_Rank``
 and ``Global_Scratch_Pct`` are the published national scratch rank and
 percentage from the Elo results, the same figures as
 ``ffbridge_session_ranking``. Until that build includes the session they fall
@@ -42,6 +46,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import polars as pl
 
+import ffbridge_places as places
+
 _HOST_MODELS_DIR = Path(r"E:\bridge\data\ffbridge\SavedModels")
 # elo\u.bat publishes the checkpoints to src\data\ffbridge\SavedModels, which
 # the container sees in place on the /data mount.
@@ -57,6 +63,8 @@ PAIR_HISTORY_NAME = "ffbridge_prediction_pair_history.parquet"
 RANKING_COLUMNS = (
     "Pair",
     "Orientation",
+    "Direction_Rank",
+    "Direction_Pairs",
     "Club_Rank",
     "Club_Rank_Pred",
     "Club_Rank_Forecast",
@@ -114,7 +122,9 @@ _PREDICTION_SQL_MARKERS = (
     "declarer_direction_pred",
     "global_scratch_",
     "global_rank",
-    "club_rank_pred",
+    "direction_rank",
+    "direction_pairs",
+    "club_rank",
     "rank_diff",
 )
 
@@ -1233,17 +1243,6 @@ def ranking_rows(
         return pl.DataFrame({name: [] for name in RANKING_COLUMNS})
 
     rows: List[Dict[str, Any]] = []
-    club_groups: Dict[str, List[Dict[str, Any]]] = {}
-    keys_seen = set()
-
-    def add_row(raw: Dict[str, Any]) -> None:
-        key = (raw.get("Club"), raw.get("Orientation"), raw.get("Table"))
-        if key in keys_seen:
-            return
-        keys_seen.add(key)
-        club_groups.setdefault(str(raw.get("Club")), []).append(raw)
-        rows.append(raw)
-
     home_club = None
     if official.height:
         officials = official.to_dicts()
@@ -1261,25 +1260,25 @@ def ranking_rows(
                 raw[name] = None if pred is None else pred.get(name)
             if pred is not None and pred.get("Pair"):
                 raw["Pair"] = pred["Pair"]
-            add_row(raw)
+            rows.append(raw)
     else:
-        for raw in predicted.to_dicts():
+        for raw in predicted.unique(["Section", "Orientation", "Table"], keep="first", maintain_order=True).to_dicts():
             raw["Global_Scratch_Rank"] = None
             raw["Club"] = raw.get("Section") or ""
             raw["Global_Scratch_Pct"] = None
-            add_row(raw)
+            rows.append(raw)
+
+    club_groups: Dict[str, List[Dict[str, Any]]] = {}
+    for raw in rows:
+        club_groups.setdefault(str(raw.get("Club")), []).append(raw)
+    for club_rows in club_groups.values():
+        for pct_name, rank_name, club_rank_name in (
+            ("Global_Scratch_Pct", "Global_Scratch_Rank", "Club_Rank"),
+            ("Handicap_Pct", "Handicap_Global_Rank", "Handicap_Club_Rank"),
+        ):
+            _rank_club(club_rows, pct_name, rank_name, club_rank_name)
 
     for raw in rows:
-        for pct_name, rank_name in (("Global_Scratch_Pct", "Club_Rank"), ("Handicap_Pct", "Handicap_Club_Rank")):
-            club_field = [
-                float(item[pct_name])
-                for item in club_groups.get(str(raw.get("Club")), [])
-                if item.get(pct_name) is not None
-            ]
-            raw[rank_name] = _rank_against(
-                None if raw.get(pct_name) is None else float(raw[pct_name]),
-                club_field,
-            )
         pred_score = raw.get("Global_Scratch_Pct_Pred")
         if pred_score is None:
             raw["Club_Rank_Pred"] = None
@@ -1305,6 +1304,7 @@ def ranking_rows(
             float(item["Global_Scratch_Pct"])
             for item in rows
             if item is not raw and item.get("Global_Scratch_Pct") is not None
+            and (raw.get("Direction_Rank") is None or item["Orientation"] == raw["Orientation"])
         ]
         # With no published field there is nothing to place the prediction
         # in; ranking it against itself would put every pair first.
@@ -1338,7 +1338,7 @@ def ranking_rows(
     # postmortem reports only the home club's pairs.
     if home_club is not None:
         rows = [raw for raw in rows if raw.get("Club") == home_club]
-    ranked = pl.DataFrame(rows) if rows else pl.DataFrame({name: [] for name in RANKING_COLUMNS})
+    ranked = pl.DataFrame(rows, infer_schema_length=None) if rows else pl.DataFrame({name: [] for name in RANKING_COLUMNS})
     for name in (*RANKING_COLUMNS, "Section", "Table", "Club"):
         if name not in ranked.columns:
             ranked = ranked.with_columns(pl.lit(None).alias(name))
@@ -1351,6 +1351,19 @@ def ranking_rows(
         ["Club_Rank", "Global_Scratch_Rank", "Club_Rank_Pred"],
         nulls_last=True,
     )
+
+
+def _rank_club(club_rows: List[Dict[str, Any]], pct_name: str, rank_name: str, club_rank_name: str) -> None:
+    """The place of every pair among all pairs of the club, as ffbridge_places counts it."""
+    two_lists = any(raw.get("Direction_Rank") is not None for raw in club_rows)
+    pairs = {
+        id(raw): places.Pair(float(raw[pct_name]), raw.get(rank_name), raw.get("Orientation"))
+        for raw in club_rows
+        if raw.get(pct_name) is not None
+    }
+    for raw in club_rows:
+        pair = pairs.get(id(raw))
+        raw[club_rank_name] = None if pair is None else places.overall(pair, pairs.values(), two_lists)
 
 
 def _attach_field_forecast(club_rows: List[Dict[str, Any]]) -> None:
@@ -1425,6 +1438,10 @@ def _official_pairs(ranking: Optional[pl.DataFrame]) -> pl.DataFrame:
     right_id = pl.col(id_right).cast(pl.Utf8) if id_right else pl.lit(None).cast(pl.Utf8)
     score = pl.col(score_col).cast(pl.Float64, strict=False)
     rank = pl.col(rank_col).cast(pl.Int64, strict=False) if rank_col else pl.lit(None).cast(pl.Int64)
+    direction = pl.col(orientation_col).cast(pl.Utf8)
+    two_lists = rank_col is not None and places.by_direction(
+        places.Pair(*row) for row in ranking.select(score, rank, direction).rows()
+    )
     # In a handicapped session sessionScore and rank include the IV bonus
     # (totalBonus, percentage points) and the predictions do not.
     bonus_col = _first_present(ranking, ("totalBonus",))
@@ -1439,9 +1456,10 @@ def _official_pairs(ranking: Optional[pl.DataFrame]) -> pl.DataFrame:
     if handicapped:
         scratch = pl.coalesce([unbonused, score - bonus]).round(2)
         unbonused_rank_col = _first_present(ranking, ("rankWithoutHandicap",))
+        order = scratch.rank("min", descending=True)
         scratch_rank = pl.coalesce([
             pl.col(unbonused_rank_col).cast(pl.Int64, strict=False) if unbonused_rank_col else pl.lit(None).cast(pl.Int64),
-            scratch.rank("min", descending=True).cast(pl.Int64),
+            (order.over(direction) if two_lists else order).cast(pl.Int64),
         ])
         handicap, handicap_rank = score, rank
     else:
@@ -1449,7 +1467,9 @@ def _official_pairs(ranking: Optional[pl.DataFrame]) -> pl.DataFrame:
         handicap, handicap_rank = pl.lit(None, dtype=pl.Float64), pl.lit(None).cast(pl.Int64)
     return ranking.select(
         _pair_label(section, table, left, right, pl.col(orientation_col)).alias("Pair"),
-        pl.col(orientation_col).cast(pl.Utf8).alias("Orientation"),
+        direction.alias("Orientation"),
+        (rank if two_lists else pl.lit(None, dtype=pl.Int64)).alias("Direction_Rank"),
+        (pl.len().over(direction).cast(pl.Int64) if two_lists else pl.lit(None, dtype=pl.Int64)).alias("Direction_Pairs"),
         scratch.alias("Global_Scratch_Pct"),
         scratch_rank.alias("Global_Scratch_Rank"),
         handicap.alias("Handicap_Pct"),
@@ -1774,10 +1794,11 @@ def _broadcast_ranks(boards: pl.DataFrame, ranks: pl.DataFrame) -> pl.DataFrame:
         has_ids = "Left_Id" in side.columns and "Right_Id" in side.columns
         id_a, id_b = id_columns[orientation]
         if has_ids and id_a in out.columns and id_b in out.columns:
+            # A pair that FFBridge lists twice (visitors without a number) has no place of its own.
             side = side.select(
                 _pair_key(pl.col("Left_Id"), pl.col("Right_Id")).alias("_pair_key"),
                 *value_columns,
-            )
+            ).unique("_pair_key", keep="none")
             out = out.with_columns(_pair_key(pl.col(id_a), pl.col(id_b)).alias("_pair_key"))
             out = out.join(side, on="_pair_key", how="left").drop("_pair_key")
             continue
