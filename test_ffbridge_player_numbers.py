@@ -90,6 +90,23 @@ class PlayerNumberTests(unittest.TestCase):
         self.assertEqual(service.load_postmortem("500", "101")[1]["matched_player_id"], "500")
         self.assertEqual(service.load_postmortem("500", "103")[1]["matched_player_id"], "600")
 
+    def test_a_player_whom_the_index_does_not_know(self):
+        """Without Ben in the index his Lancelot id 600 is still his number, although it is Dan's license."""
+        persons = PERSONS.filter(pl.col("lancelot_person_id") != "600").vstack(
+            pl.DataFrame({"lancelot_person_id": ["800"], "license_number": ["600"], "classic_person_id": ["902"], "display_name": ["Dan Invented"]})
+        )
+        with patch.object(create.mlBridgeFFIndexLib, "load_persons", return_value=persons):
+            with self.assertRaisesRegex(create.PlayerNumberError, "pass one of: lancelot:600; lancelot:800"):
+                service.stored_player_id("600")
+            self.assertEqual(service.stored_player_id("600", "103"), "600")
+            self.assertEqual(service.load_postmortem("600", "103")[1]["matched_player_id"], "600")
+            self.assertEqual(service.stored_player_id("license:600"), "800")
+            self.assertEqual(service.stored_player_id("9000001"), "500")
+
+    def test_leading_zeros_and_spaces(self):
+        for number in ("lancelot:00500", "Lancelot: 500", "license:09000001", " 09000001 "):
+            self.assertEqual(service.stored_player_id(number), "500")
+
     def test_a_license_that_the_index_does_not_know(self):
         with self.assertRaises(create.PlayerNumberError):
             create.resolve_player("license:9000009")

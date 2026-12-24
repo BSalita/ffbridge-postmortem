@@ -85,17 +85,32 @@ def stored_player_id(player_id: str, session_id: Optional[str] = None) -> str:
     are not matched: they can be another player's Lancelot id. A number of two
     players is refused, unless only one of them played ``session_id``. A number
     that can't be looked up is taken as a Lancelot id.
+
+    The players index leaves out who never played a rated game. Such a player's
+    number counts too if the hierarchical archive has it as a Lancelot id.
     """
     pid = str(player_id).strip()
     kind, _, number = pid.rpartition(":")
+    number = create._norm_digits(number)
     if kind.strip().lower() == "lancelot":
-        return number.strip()
+        return number
     try:
-        return create.resolve_player(pid, session_id=session_id).lancelot_id
+        found = create.resolve_player(pid, session_id=session_id).lancelot_id
     except create.PlayerNumberError:
         raise
     except Exception:
         return pid
+    if kind or found == number:
+        return found
+    games = _archived_games(number)
+    if not games:
+        return found
+    if session_id and (str(session_id) in games) != (str(session_id) in _archived_games(found)):
+        return number if str(session_id) in games else found
+    raise create.PlayerNumberError(
+        f"Player identifier {pid!r} is ambiguous; pass one of: "
+        f"lancelot:{number}; lancelot:{found}."
+    )
 
 
 def list_cached_postmortems(player_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -685,6 +700,14 @@ def _hierarchical_player_sessions() -> pl.DataFrame:
         _player_sessions_cache.clear()
         _player_sessions_cache[key] = frame
         return frame
+
+
+def _archived_games(lancelot_id: str) -> set[str]:
+    """Session ids of a player's games in the hierarchical archive."""
+    if HIERARCHICAL_DIR is None or not (HIERARCHICAL_DIR / "metadata.json").is_file():
+        return set()
+    rows = _hierarchical_player_sessions().filter(pl.col("player_id") == lancelot_id)
+    return set(rows["session_id"])
 
 
 def _newest_hierarchical_session(player_id: str) -> Optional[Tuple[str, str]]:
