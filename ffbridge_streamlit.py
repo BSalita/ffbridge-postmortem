@@ -2017,6 +2017,26 @@ def _attach_session_predictions() -> None:
         st.sidebar.warning(warning)
 
 
+def _prepare_chosen_report() -> None:
+    """Calculate the figures of the report whose button was clicked.
+
+    A click ends the run that is calculating them. report_to_prepare stays until they are ready or have
+    failed, so that the next run calculates them.
+    """
+    report = st.session_state.report_to_prepare
+    if report != st.session_state.button_title:  # another game was opened since
+        return
+    try:
+        if report == "AI_Predictions":
+            _attach_session_predictions()
+        elif report == "Hand_Expectations":
+            attach_hand_expectations(get_session_duckdb_connection(), st.session_state.df)
+    except Exception:
+        st.session_state.report_to_prepare = None
+        raise
+    st.session_state.report_to_prepare = None
+
+
 def _percentages_notice(df: pl.DataFrame) -> Optional[Tuple[str, str]]:
     """Report notice (Chrome key, English default) when percentages are not FFBridge's final ones."""
     if pm_create.PCT_SOURCE_COLUMN in df.columns:
@@ -3169,6 +3189,7 @@ class FFBridgeApp(PostmortemBase):
             'nb_deals': None,
             'deferred_start_report': False,  # Flag to defer report generation until after sidebar refresh
             'game_to_open': None,  # (player_id, session_id) of the game that is loading, see change_game_state
+            'report_to_prepare': None,  # see _prepare_chosen_report
             'report_error': None,
             'no_report': None,
         }
@@ -3550,13 +3571,8 @@ class FFBridgeApp(PostmortemBase):
                     st.session_state.sql_query_mode = False
                     st.session_state.entry_forecast_gsid = None
                     st.session_state.button_title = key
-                    if key == "AI_Predictions":
-                        _attach_session_predictions()
-                    elif key == "Hand_Expectations":
-                        attach_hand_expectations(
-                            get_session_duckdb_connection(),
-                            st.session_state.df,
-                        )
+                    st.session_state.report_to_prepare = key
+            _prepare_chosen_report()
             sidebar_ai_auctions_link("ffbridge")
 
         # Other Morty websites

@@ -72,6 +72,9 @@ class EarlyClickTests(unittest.TestCase):
         self._answer("ffbridge_entry_list", "entries_with_forecast", lambda *_, **__: [
             {"date": "2026-12-27T14:00:00", "label": "Entered game", "group_session_id": "7001", "pairs": 20}])
         self._answer("ffbridge_entry_list", "forecast_group_session", lambda *_, **__: {"session": {"label": "Entered game"}, "pairs": 20})
+        self._answer("ffbridge_session_predictions", "cached_session_predictions", lambda df, *_: (
+            df.with_columns(Pct_NS_Pred=0.5), {"predictions_available": True}))
+        self._answer("mlBridge.mlBridgePostmortemLib", "attach_hand_expectations", lambda con, df: None)
         self._answer("mlBridge.mlBridgePostmortemLib.PostmortemBase", "write_standard_report", _report)
 
     def _answer(self, target, name, answer) -> None:
@@ -249,6 +252,14 @@ class EarlyClickTests(unittest.TestCase):
         self._shows(self._act(page, lambda page: page.sidebar.selectbox(key="entry_forecast_selectbox").select_index(0)), "102")
         self._shows(self._act(self._act(page, forecast), _choose("103"), BUILD), "103")
         self.assertEqual(page.sidebar.selectbox(key="entry_forecast_selectbox").index, 0)
+
+    def test_a_report_whose_figures_are_calculated_first(self):
+        for report, work in (("AI_Predictions", "cached_session_predictions"), ("Hand_Expectations", "attach_hand_expectations")):
+            with self.subTest(report):
+                self.asked.clear()
+                page = self._act(self._open(), lambda page: page.sidebar.button(key=report).click(), work)
+                self._shows(page, "103", report=report)
+                self.assertEqual(self.asked.count(work), 2)  # the run that the click ended, and the next one
 
 
 if __name__ == "__main__":
