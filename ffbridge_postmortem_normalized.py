@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -424,7 +425,9 @@ def read_hierarchical_manifest(output_dir: pathlib.Path) -> pl.DataFrame:
     path = _hierarchical_manifest_path(output_dir)
     if not path.is_file():
         return pl.DataFrame(schema=HIERARCHICAL_MANIFEST_SCHEMA)
-    frame = pl.read_parquet(path)
+    # Polars opens a path more than once. When the page or the service replaced the list in
+    # between, it saw the end of one list and the data of the other.
+    frame = pl.read_parquet(io.BytesIO(path.read_bytes()))
     missing = set(HIERARCHICAL_MANIFEST_SCHEMA) - set(frame.columns)
     if missing:
         raise ValueError(f"Hierarchical manifest lacks columns: {sorted(missing)}")

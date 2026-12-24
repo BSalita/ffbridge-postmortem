@@ -101,6 +101,20 @@ class ArchivePlayersTests(unittest.TestCase):
         with patch.object(pathlib.Path, "write_bytes", side_effect=refused), patch.object(pathlib.Path, "unlink", side_effect=refused):
             self.assertEqual(sorted(self._games(new_process=True)), ["101", "102"])
 
+    def test_a_game_saved_while_the_list_is_read(self):
+        read_parquet, waiting = pl.read_parquet, [_club(30)]
+
+        def saved_meanwhile(source, *args, **kwargs):
+            if waiting:
+                self._save("103", waiting.pop())
+            return read_parquet(source, *args, **kwargs)
+
+        with patch.object(normalized.pl, "read_parquet", side_effect=saved_meanwhile):
+            before = normalized.read_hierarchical_manifest(self.production)
+        self.assertEqual(before["session_id"].to_list(), ["101", "102"])
+        after = normalized.read_hierarchical_manifest(self.production)
+        self.assertEqual(after["session_id"].to_list(), ["101", "102", "103"])
+
 
 if __name__ == "__main__":
     unittest.main()
