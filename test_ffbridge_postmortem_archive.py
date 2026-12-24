@@ -25,14 +25,14 @@ def _session_frame(pair_direction: str = "NS", contract: str = "3NT") -> pl.Data
             "Tricks": [9, 10],
             "DD_Tricks": [9, 9],
             "Pct_NS": [0.6, 0.4],
-            "Player_ID_N": ["10", "20"],
-            "Player_ID_S": ["11", "21"],
-            "Player_ID_E": ["20", "10"],
-            "Player_ID_W": ["21", "11"],
-            "Player_Name_N": ["North", "East"],
-            "Player_Name_S": ["South", "West"],
-            "Player_Name_E": ["East", "North"],
-            "Player_Name_W": ["West", "South"],
+            "Player_ID_N": ["10", "11"],
+            "Player_ID_S": ["11", "10"],
+            "Player_ID_E": ["20", "22"],
+            "Player_ID_W": ["21", "23"],
+            "Player_Name_N": ["North", "South"],
+            "Player_Name_S": ["South", "North"],
+            "Player_Name_E": ["East", "East 2"],
+            "Player_Name_W": ["West", "West 2"],
         }
     )
 

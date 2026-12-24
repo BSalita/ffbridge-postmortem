@@ -605,6 +605,7 @@ def _game(
         "team_count": len(local_rows),
         "local_rank": local_position,
         "general_rank": ranking.get("rank"),
+        "general_team_count": None if create.ranking_unpublished(all_rows) else len(all_rows),
         "theoretical_rank": ranking.get("theoreticalRank"),
         "section": ranking.get("section") or team.get("section"),
         "table_number": ranking.get("tableNumber") or team.get("startTableNumber"),
@@ -645,10 +646,13 @@ def format_game_summary(game: Dict[str, Any]) -> str:
         finish += f" ({ranks})"
     section_table = _named(("Série", game["section"]), ("table", game["table_number"]))
     score, unit = (game["percentage"], "%") if game["imps"] is None else (game["imps"], "IMP")
-    partnership = (
-        f"{game['player_name']} {game['player_seat']}, "
-        f"{game['partner_name']} {game['partner_seat']}"
-    )
+    if game.get("no_report"):  # sat in both directions, so the seats of the list are half the truth
+        partnership = f"partner {game['partner_name']}" if game["partner_name"] else None
+    else:
+        partnership = (
+            f"{game['player_name']} {game['player_seat']}, "
+            f"{game['partner_name']} {game['partner_seat']}"
+        )
     parts = [
         game["competition"],
         f"{day}/{month}/{year}",
@@ -658,6 +662,7 @@ def format_game_summary(game: Dict[str, Any]) -> str:
         section_table,
         partnership,
         f"{_percentage(score)} {unit}" if score is not None else None,
+        game.get("no_report"),
     ]
     return " — ".join(str(part) for part in parts[:2]) + " — " + " · ".join(
         str(part) for part in parts[2:] if part
@@ -790,6 +795,7 @@ def _game_from_index_row(row: Dict[str, Any], display_name: str) -> Dict[str, An
         "team_count": None,
         "local_rank": None,
         "general_rank": None,
+        "general_team_count": None,
         "theoretical_rank": None,
         "section": None,
         "table_number": None,

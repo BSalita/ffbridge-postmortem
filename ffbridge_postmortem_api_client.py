@@ -29,6 +29,7 @@ class FfbridgeApiClientError(RuntimeError):
         hint: Optional[str] = None,
         status_code: Optional[int] = None,
         reason: str = "api_error",
+        answer: Optional[Dict[str, Any]] = None,
     ):
         message = detail if not hint else f"{detail} ({hint})"
         super().__init__(message)
@@ -36,6 +37,7 @@ class FfbridgeApiClientError(RuntimeError):
         self.hint = hint
         self.status_code = status_code
         self.reason = reason
+        self.answer = answer or {}  # what the service sent with the refusal
 
 
 def _request(
@@ -77,6 +79,7 @@ def _request(
             hint=body.get("hint"),
             status_code=resp.status_code,
             reason=reason,
+            answer=body,
         )
     return resp
 

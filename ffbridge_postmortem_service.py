@@ -19,11 +19,14 @@ import os
 import pathlib
 import re
 import threading
+import time
 from datetime import date, datetime
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 import polars as pl
 
+import ffbridge_both_ways as both_ways
 import ffbridge_deal_check as deal_check
 import ffbridge_postmortem_archive as archive
 import ffbridge_postmortem_create as create
@@ -339,6 +342,235 @@ class PlayerNotInCopy(ValueError):
     """This copy of a session has no result of the requested player."""
 
 
+def _seats_of(frame: pl.DataFrame, stored_id: str) -> List[str]:
+    return [seat for seat in "NESW" if (frame[f"Player_ID_{seat}"].cast(pl.Utf8) == stored_id).any()]
+
+
+@lru_cache(maxsize=1024)
+def _file_leaves_out(path: str, _mtime_ns: int, stored_id: str) -> bool:
+    return both_ways.leaves_out(_seats_of(pl.read_parquet(path, columns=[f"Player_ID_{seat}" for seat in "NESW"]), stored_id))
+
+
+def _left_out(stored_id: str, session_id: str) -> bool:
+    """Whether the player gets no report on this game: the seats in the archived copy or in the player's own file."""
+    return bool(_games_left_out(stored_id, [str(session_id)]))
+
+
+def _games_left_out(stored_id: str, session_ids: List[str]) -> set[str]:
+    if both_ways.REPORTS_FOR_BOTH_DIRECTIONS or not session_ids:
+        return set()
+    found = _archived_games(stored_id, both_directions=True).intersection(session_ids)
+    for session_id in set(session_ids) - found:
+        own = create.cache_parquet_path(session_id, stored_id, CACHE_DIR)
+        if own.is_file() and _file_leaves_out(str(own), own.stat().st_mtime_ns, stored_id):
+            found.add(session_id)
+    return found
+
+
+# {(player, game): (when FFBridge may be asked again, why there is no result yet)}. A ranking that was read is kept on disk.
+_missing_results: Dict[Tuple[str, str], Tuple[float, str]] = {}
+_MISSING_RESULT_TTL_S = 60.0
+
+
+def _official_result(stored_id: str, session_id: str, in_imps: bool) -> Dict[str, Any]:
+    """The pair's score over all its boards and its place in FFBridge's own list, or ``missing``: why there is none."""
+    import ffbridge_session_predictions as session_predictions
+
+    key = (stored_id, session_id)
+    until, missing = _missing_results.get(key, (0.0, ""))
+    if until > time.monotonic():
+        return {"missing": missing}
+    missing = both_ways.UNPUBLISHED
+    try:
+        ranking, _warning = session_predictions.load_ranking(session_id, CACHE_DIR)
+        if ranking is not None:
+            own = ranking.filter(
+                pl.any_horizontal(
+                    pl.col(column).cast(pl.Utf8) == stored_id
+                    for column in ("team_player1_id", "team_player2_id")
+                    if column in ranking.columns
+                )
+            )
+            if own.height > 1:
+                return {"missing": both_ways.SEVERAL_PAIRS}
+            score = float(own["sessionScore"][0])
+            return {
+                "percentage": None if in_imps else score,
+                "imps": score if in_imps else None,
+                "place": own["rank"][0],
+                "pairs": ranking.height,
+            }
+    except Exception as exc:  # the sentence is right without the result
+        print(f"[ffbridge-postmortem] official result of session {session_id} not read: {exc!r}", flush=True)
+        missing = both_ways.UNREAD
+    _missing_results[key] = (time.monotonic() + _MISSING_RESULT_TTL_S, missing)
+    return {"missing": missing}
+
+
+def _no_report_answer(result: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        **both_ways.sentences(meta["player_name"], result),
+        "official_result": None if "missing" in result else result,
+        "meta": meta,
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+    }
+
+
+def _no_report(frame: pl.DataFrame, stored_id: str, session_id: Optional[str], requested_id: str) -> Dict[str, Any]:
+    """What the player gets instead of a report; ``frame`` holds the game or only the player's boards."""
+    seats = _seats_of(frame, stored_id)
+    names, partners = [], set()
+    for seat in seats:
+        rows = frame.filter(pl.col(f"Player_ID_{seat}").cast(pl.Utf8) == stored_id)
+        partner = "NESW"[("NESW".index(seat) + 2) % 4]
+        names += rows[f"Player_Name_{seat}"].drop_nulls().to_list()[:1]
+        partners.update(rows.select(pl.col(f"Player_ID_{partner}").cast(pl.Utf8), f"Player_Name_{partner}").unique().rows())
+    partner_id, partner_name = next(iter(partners)) if len(partners) == 1 else (None, None)
+    result = {"missing": both_ways.UNREAD}
+    if session_id is not None:
+        result = _official_result(stored_id, str(session_id), imp_notice(frame) is not None)
+    return _no_report_answer(
+        result,
+        {
+            "player_id": str(requested_id),
+            "matched_player_id": stored_id,
+            "player_name": names[0] if names else None,
+            "partner_id": partner_id,
+            "partner_name": partner_name,
+            "game_date": str(frame["Date"].first())[:10],
+            "session_id": None if session_id is None else str(session_id),
+        },
+    )
+
+
+def _no_report_from_copy(player_id: str, stored_id: str, session_id: str) -> Dict[str, Any]:
+    """The answer for a player who gets no report, from the copy that shows both directions."""
+    columns = [*(f"Player_{kind}_{seat}" for kind in ("ID", "Name") for seat in "NESW"), "Date", "Pct_NS", "Pct_EW"]
+    if session_id in _archived_games(stored_id, both_directions=True):
+        frame = normalized.normalized_player_report(
+            HIERARCHICAL_DIR, session_id=session_id, player_ids=[stored_id], columns=columns
+        )
+    else:
+        frame = pl.read_parquet(create.cache_parquet_path(session_id, stored_id, CACHE_DIR), columns=columns)
+    return _no_report(create.without_imp_percentages(frame), stored_id, session_id, player_id)
+
+
+def refuse_both_directions(player_id: str, session_id: str) -> None:
+    """Raise NoReport with the player's answer when there is no report on this game for the player."""
+    stored_id = stored_player_id(player_id, session_id)
+    if _left_out(stored_id, session_id):
+        raise both_ways.NoReport(_no_report_from_copy(player_id, stored_id, str(session_id)))
+    if session_id in _live_left_out(stored_id):
+        answer = _live_games[stored_id, session_id][1]
+        raise both_ways.NoReport({**answer, "meta": {**answer["meta"], "player_id": str(player_id)}})
+
+
+def mark_left_out(rows: List[Dict[str, Any]], player_id: str) -> List[Dict[str, Any]]:
+    """The rows of a player's list of games; one that the player gets no report on says why."""
+    stored_id = stored_player_id(player_id)
+    left_out = _games_left_out(stored_id, [str(row["session_id"]) for row in rows]) | _live_left_out(stored_id)
+    return [{**row, **both_ways.LISTED} if str(row["session_id"]) in left_out else row for row in rows]
+
+
+# The latest games that no copy is there of yet, by the seats on FFBridge: {(player, game): (when to
+# look again, what the player gets instead of a report, or None if there will be a report)}.
+_live_games: Dict[Tuple[str, str], Tuple[float, Optional[Dict[str, Any]]]] = {}
+_LIVE_GAME_TTL_S = 600.0
+
+
+def _live_left_out(stored_id: str) -> set[str]:
+    if both_ways.REPORTS_FOR_BOTH_DIRECTIONS:
+        return set()
+    return {game for (player, game), (_until, answer) in list(_live_games.items()) if player == stored_id and answer}
+
+
+def _live_game_left_out(game: Dict[str, Any], stored_id: str) -> bool:
+    """Like ``_left_out`` for a game that no copy is there of yet: one request for the pair's own boards."""
+    session_id = str(game["session_id"])
+    if both_ways.REPORTS_FOR_BOTH_DIRECTIONS or not game.get("team_id"):
+        return False
+    now = time.monotonic()
+    until, answer = _live_games.get((stored_id, session_id), (0.0, None))
+    if answer is None and until > now:
+        return False
+    if answer is None:
+        if session_id in _archived_games(stored_id) or create.cache_parquet_path(session_id, stored_id, CACHE_DIR).is_file():
+            return False
+        for key, (until, known) in list(_live_games.items()):
+            if known is None and until < now:
+                _live_games.pop(key, None)
+        if not both_ways.leaves_out(_live_seats(int(game["team_id"]), session_id, stored_id)):
+            _live_games[stored_id, session_id] = (now + _LIVE_GAME_TTL_S, None)
+            return False
+    # The result can change until FFBridge has the scores of every club.
+    result = _latest_result(game)
+    if answer is None or "missing" not in result:
+        answer = _no_report_answer(
+            result,
+            {
+                "player_id": f"lancelot:{stored_id}",
+                "matched_player_id": stored_id,
+                "player_name": game["player_name"],
+                "partner_id": None,
+                "partner_name": game["partner_name"],
+                "game_date": game["date"],
+                "session_id": session_id,
+            },
+        )
+        _live_games[stored_id, session_id] = (now, answer)
+    return True
+
+
+def _live_seats(team_id: int, session_id: str, stored_id: str) -> List[str]:
+    """The player's seat on each board that FFBridge lists for the pair; empty if they can't be read."""
+    names = {"N": "northPlayer", "E": "eastPlayer", "S": "southPlayer", "W": "westPlayer"}
+    try:
+        boards = create.mlBridgeFFLib.get_team_session_scores(team_id, int(session_id), timeout=10)
+        lineups = [board.get("lineup") or {} for board in boards]
+    except Exception as exc:  # the result is shown without the reason
+        print(f"[ffbridge-postmortem] seats of session {session_id} not read: {exc!r}", flush=True)
+        return []
+    return [seat for lineup in lineups for seat, name in names.items() if _lineup_seat_ids(lineup, name)[0] == stored_id]
+
+
+def _latest_result(game: Dict[str, Any]) -> Dict[str, Any]:
+    """The official result as the latest-game lookup has read it."""
+    if game["percentage"] is None and game["imps"] is None:
+        return {"missing": both_ways.UNREAD}
+    if game["general_team_count"] is None:
+        return {"missing": both_ways.UNPUBLISHED}
+    return {
+        "percentage": game["percentage"],
+        "imps": game["imps"],
+        "place": game["general_rank"],
+        "pairs": game["general_team_count"],
+    }
+
+
+def _mark_latest_games(found: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer about the latest games; one without a report says why, next to FFBridge's official result."""
+    stored_id = str(found["player_id"])
+    for game in found["games"]:
+        archived = _left_out(stored_id, str(game["session_id"]))
+        if not archived and not _live_game_left_out(game, stored_id):
+            continue
+        game.update(both_ways.LISTED)
+        if archived and game["percentage"] is None and game["imps"] is None:
+            result = _no_report_from_copy(f"lancelot:{stored_id}", stored_id, str(game["session_id"]))["official_result"]
+            if result:
+                game.update(
+                    percentage=result["percentage"], imps=result["imps"],
+                    general_rank=result["place"], general_team_count=result["pairs"],
+                )
+        game["summary"] = player_games.format_game_summary(game)
+        if game is found["games"][0]:
+            found["summary"] = game["summary"]
+    return found
+
+
 def personalize(
     df: pl.DataFrame,
     player_id: str,
@@ -348,10 +580,13 @@ def personalize(
     (the Pair_Direction branch: cached mldfs are reduced to the core column
     set before augmentation, so the lineup_* Lancelot columns are absent).
 
-    ``player_id`` may be a license, Lancelot id, or Classic id.
+    ``player_id`` may be a license, Lancelot id, or Classic id. A player who sat
+    in both directions gets NoReport.
     """
     pid = str(player_id)
     stored_id = stored_player_id(pid, session_id)
+    if both_ways.leaves_out(_seats_of(df, stored_id)):
+        raise both_ways.NoReport(_no_report(df, stored_id, session_id, pid))
     for player_direction, pair_direction, partner_direction, opponent_pair_direction in _SEAT_TUPLES:
         id_col = pl.col(f"Player_ID_{player_direction}").cast(pl.Utf8)
         rows = df.filter(id_col == stored_id)
@@ -668,7 +903,12 @@ _player_sessions_lock = threading.Lock()
 # Parquet table. A copy never changes, so only copies that are not in this file yet are
 # read. The page and the service both use it, and it can be deleted at any time.
 ARCHIVE_PLAYERS_FILENAME = "players.bin"
-_ARCHIVE_PLAYERS_SCHEMA = {"session_id": pl.String, "revision": pl.String, "players": pl.List(pl.String)}
+_ARCHIVE_PLAYERS_SCHEMA = {
+    "session_id": pl.String,
+    "revision": pl.String,
+    "players": pl.List(pl.String),
+    "both_directions": pl.List(pl.Boolean),  # for each of the players: sat North-South and East-West
+}
 _COPIES_READ_AT_ONCE = 500
 
 
@@ -689,17 +929,20 @@ def _read_copy_players(copies: pl.DataFrame) -> pl.DataFrame:
         players = (
             pl.scan_parquet([str(HIERARCHICAL_DIR / path) for path in some["results_path"]])
             .select(pl.col("session_id").cast(pl.Utf8), *seats)
-            .unpivot(index="session_id", value_name="player_id")
+            .unpivot(index="session_id", variable_name="seat", value_name="player_id")
             .drop_nulls("player_id")
-            .select("session_id", "player_id")
+            .select("session_id", "player_id", pl.col("seat").is_in(["N", "S"]).alias("north_south"))
             .unique()
             .collect(engine="streaming")  # the in-memory engine takes up to 6 GB for the whole archive
-            .group_by("session_id")
-            .agg(pl.col("player_id").sort().alias("players"))
+            .group_by("session_id", "player_id")
+            .agg((pl.len() == 2).alias("both_directions"))
+            .sort("session_id", "player_id")
+            .group_by("session_id", maintain_order=True)
+            .agg(pl.col("player_id").alias("players"), "both_directions")
         )
         parts.append(
             some.join(players, on="session_id", how="left").select(
-                "session_id", "revision", pl.col("players").fill_null([])
+                "session_id", "revision", pl.col("players", "both_directions").fill_null([])
             )
         )
     return pl.concat(parts)
@@ -738,7 +981,7 @@ def _store_copy_players(players: pl.DataFrame, path: pathlib.Path) -> None:
 
 
 def _hierarchical_player_sessions() -> pl.DataFrame:
-    """Every (player_id, session_id, Date) in the hierarchical archive."""
+    """Every (player_id, session_id, Date) in the hierarchical archive, and whether the player sat in both directions."""
     manifest_path = HIERARCHICAL_DIR / "manifest.parquet"
     key = (str(manifest_path), manifest_path.stat().st_mtime)
     with _player_sessions_lock:
@@ -755,20 +998,22 @@ def _hierarchical_player_sessions() -> pl.DataFrame:
             _store_copy_players(known, path)
         frame = (
             known.join(manifest.select(*copy, "Date"), on=copy)
-            .explode("players")
+            .explode("players", "both_directions")
             .drop_nulls("players")
-            .select(pl.col("players").alias("player_id"), "session_id", "Date")
+            .select(pl.col("players").alias("player_id"), "session_id", "Date", "both_directions")
         )
         _player_sessions_cache.clear()
         _player_sessions_cache[key] = frame
         return frame
 
 
-def _archived_games(lancelot_id: str) -> set[str]:
-    """Session ids of a player's games in the hierarchical archive."""
+def _archived_games(lancelot_id: str, both_directions: bool = False) -> set[str]:
+    """Session ids of a player's games in the hierarchical archive; only those with both directions if asked."""
     if HIERARCHICAL_DIR is None or not (HIERARCHICAL_DIR / "metadata.json").is_file():
         return set()
     rows = _hierarchical_player_sessions().filter(pl.col("player_id") == lancelot_id)
+    if both_directions:
+        rows = rows.filter("both_directions")
     return set(rows["session_id"])
 
 
@@ -820,7 +1065,8 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
     every Pct_NS 0 was stored before FFBridge published the game; it is
     skipped, so the cache frame the generator rebuilt is read instead. The
     player's own file is also read when it is newer than the archived copy, or
-    when that copy lacks the player's club.
+    when that copy lacks the player's club. NoReport if the player sat in both
+    directions, also for the latest game: never an older game instead.
     """
     requested_id = str(player_id)
     stored_id = stored_player_id(requested_id, session_id)
@@ -832,6 +1078,7 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
             session_id = newer if newer is not None else newest[0]
     own: Optional[pathlib.Path] = None
     if session_id is not None:
+        refuse_both_directions(requested_id, str(session_id))
         own = _own_newer_file(player_id, str(session_id))
         if own is None:
             try:
@@ -859,10 +1106,7 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
         path = _rebuilt_cache_file(player_id, str(session_id))
         is_archive, cache_player_id = False, _parse_cache_filename(path.name)["player_id"]
         df = _read_parquet_cached(path)
-    df, meta = personalize(create.without_imp_percentages(df), player_id)
-    meta["player_id"] = requested_id
     if is_archive:
-        df = archive.restore_pair_direction(df, meta["pair_direction"])
         resolved_session_id = str(session_id) if session_id is not None else str(
             archive.archived_sessions_for_player([stored_id])["session_id"][0]
         )
@@ -871,6 +1115,10 @@ def load_postmortem(player_id: str, session_id: Optional[str] = None) -> Tuple[p
         if parsed is None:
             raise ValueError(f"Invalid postmortem cache filename: {path.name}")
         resolved_session_id = parsed["session_id"]
+    df, meta = personalize(create.without_imp_percentages(df), player_id, resolved_session_id)
+    meta["player_id"] = requested_id
+    if is_archive:
+        df = archive.restore_pair_direction(df, meta["pair_direction"])
     meta["session_id"] = resolved_session_id
     meta["cache_file"] = path.name
     meta["data_source"] = "archive" if is_archive else "cache"
@@ -1130,6 +1378,7 @@ def hierarchical_board_results(
         raise FileNotFoundError(
             f"Hierarchical archive has no session {session_id}"
         )
+    refuse_both_directions(player_id, str(session_id))
     wanted = columns or BOARD_SUMMARY_COLUMNS
     context_columns = [
         *[f"Player_ID_{seat}" for seat in "NESW"],
@@ -1279,19 +1528,20 @@ def list_source_sessions(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return create.list_source_sessions(
+    listed = create.list_source_sessions(
         player_id,
         date_from=date_from,
         date_to=date_to,
         cache_dir=CACHE_DIR,
     )
+    return {**listed, "sessions": mark_left_out(listed["sessions"], f"lancelot:{listed['player_id']}")}
 
 
 def last_game(
     player: str,
     clubs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    result = player_games.last_game(player, clubs)
+    result = _mark_latest_games(player_games.last_game(player, clubs))
     game = result.get("game")
     if game:
         entry = {
@@ -1327,7 +1577,7 @@ def played_today(
     player: str,
     clubs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    return player_games.played_today(player, clubs)
+    return _mark_latest_games(player_games.played_today(player, clubs))
 
 
 def generate_postmortems(
@@ -1342,6 +1592,19 @@ def generate_postmortems(
     if session_id is not None and str(session_id).lower() != "latest":
         sid = str(session_id)
         stored_id = stored_player_id(player_id, sid)
+        archived = sid in _archived_games(stored_id)
+        if not force and (_left_out(stored_id, sid) if archived else sid in _live_left_out(stored_id)):
+            # There is no report to build for this player.
+            row = {"session_id": sid, "player_id": stored_id, "status": "cached", "cache_file": None, **both_ways.LISTED}
+            return {
+                "player_id": stored_id,
+                "requested_id": str(player_id),
+                "status": "cached",
+                "session_id": sid,
+                "cache_file": None,
+                "sessions": [row],
+                "count": 1,
+            }
         key = (stored_id, sid)
         with _live_session_entries_lock:
             live_entry = _live_session_entries.get(key)
@@ -1354,17 +1617,31 @@ def generate_postmortems(
                 last_game(f"lancelot:{stored_id}")
                 with _live_session_entries_lock:
                     live_entry = _live_session_entries.get(key)
-    return create.generate_postmortems(
-        player_id,
-        session_id=session_id,
-        date_from=date_from,
-        date_to=date_to,
-        force=force,
-        continue_on_error=continue_on_error,
-        cache_dir=CACHE_DIR,
-        session_entry=live_entry,
+    return _mark_generated(
+        create.generate_postmortems(
+            player_id,
+            session_id=session_id,
+            date_from=date_from,
+            date_to=date_to,
+            force=force,
+            continue_on_error=continue_on_error,
+            cache_dir=CACHE_DIR,
+            session_entry=live_entry,
+        )
     )
 
 
+def _mark_generated(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """The games are ``sessions`` when a job starts and ``results`` in its status."""
+    return {
+        **answer,
+        **{
+            key: mark_left_out(answer[key], f"lancelot:{answer['player_id']}")
+            for key in ("sessions", "results")
+            if answer.get(key)
+        },
+    }
+
+
 def generate_status(job_id: str) -> Dict[str, Any]:
-    return create.generate_status(job_id)
+    return _mark_generated(create.generate_status(job_id))

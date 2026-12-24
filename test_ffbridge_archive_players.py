@@ -58,7 +58,10 @@ class ArchivePlayersTests(unittest.TestCase):
         if new_process:
             service._player_sessions_cache.clear()
         rows = service._hierarchical_player_sessions()
-        self.assertEqual(rows.schema, {"player_id": pl.String, "session_id": pl.String, "Date": pl.Date})
+        self.assertEqual(
+            rows.schema,
+            {"player_id": pl.String, "session_id": pl.String, "Date": pl.Date, "both_directions": pl.Boolean},
+        )
         self.assertEqual(rows.height, rows.unique().height)
         self.assertTrue(all(row["Date"].day == int(row["session_id"]) - 100 for row in rows.iter_rows(named=True)))
         return {key[0]: sorted(group["player_id"]) for key, group in rows.group_by("session_id")}

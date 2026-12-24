@@ -183,6 +183,7 @@ from mlBridge.mlBridgePostmortemLib import (
     when_connection_free,
 )
 #import mlBridgeEndplayLib
+import ffbridge_both_ways as both_ways
 import ffbridge_deal_check as deal_check
 import ffbridge_postmortem_create as pm_create
 import ffbridge_postmortem_api_client as pm_api
@@ -1768,12 +1769,15 @@ def _player_game_urls() -> Mapping[Any, Any]:
 
 
 def _game_select_options(games: Mapping[Any, Mapping[str, Any]]) -> list[str]:
-    """Label the newest game Latest. Older games stay id, description."""
+    """Label the newest game Latest. Older games stay id, description. A game without a report says so."""
     games = _games_newest_first(games)
     latest_id = next(iter(games), None)
     options: list[str] = []
     for session_id, entry in games.items():
         description = entry.get("description")
+        if entry.get("no_report"):
+            mark = chrome_text("no_report_mark", "(no report: both directions)")
+            description = f"{description or ''} {mark}".strip()
         if session_id == latest_id:
             options.append(f"Latest, {description}" if description else "Latest")
         else:
@@ -1805,6 +1809,7 @@ def _clear_selected_session(*, clear_games: bool = False) -> None:
         for alias in aliases:
             game_urls.pop(alias, None)
     st.session_state.session_id = None
+    st.session_state.no_report = None
     st.session_state.pop("club_session_ids_selectbox", None)
     st.session_state.pop("_url_loaded_session_key", None)
     _clear_entry_forecast()
@@ -1847,6 +1852,7 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
             'source': entry.get('source'),
             'route_url': entry.get('route_url'),
             'results_url': _session_results_url_from_entry(session_entry),
+            'no_report': entry.get('no_report'),
         }
 
     try:
@@ -1878,6 +1884,7 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
             "session_label": live_game.get("competition"),
             "team_id": live_game.get("team_id"),
             "results_url": live_game.get("results_url"),
+            "no_report": live_game.get("no_report"),
             "listing_source": "live Lancelot latest-game lookup",
         }
 
@@ -2028,8 +2035,44 @@ def _deal_mismatch_notice(df: pl.DataFrame) -> Optional[Tuple[str, str]]:
     )
 
 
+def _open_without_report(answer: Dict[str, Any], listing: Dict[str, Any]) -> None:
+    """Select a game that the player sat in both directions of. Nothing may read the game shown before."""
+    _apply_lancelot_session_meta(answer["meta"])
+    listing["no_report"] = answer["no_report"]
+    st.session_state.tournament_date = str(listing.get("date") or answer["meta"]["game_date"])[:10]
+    st.session_state.no_report = answer
+    st.session_state.df = None
+    st.session_state.df_ready = False
+    drop_session_self_table()
+    _ensure_game_results_url()
+    # Opened: create_ui loads the game of a bookmark only while there is no df.
+    st.session_state._url_loaded_session_key = (st.session_state.player_id, st.session_state.session_id)
+
+
+def _render_no_report(answer: Mapping[str, Any]) -> None:
+    """In place of the report: why there is none, the official result, and where to go from here."""
+    games = _player_game_urls()
+    st.markdown(f"### {games[st.session_state.session_id].get('description') or st.session_state.tournament_date}")
+    st.info(answer["no_report_fr" if report_language() == "fr" else "no_report"])
+    for label, url in _sidebar_result_links(st.session_state.get("game_url"), st.session_state.get("route_url")):
+        st.markdown(f"[{label}]({url})")
+    if all(game.get("no_report") for game in games.values()):
+        st.markdown(chrome_text(
+            "no_report_on_any_game",
+            "None of the games in the list has a report: the player sat both North-South and East-West in each of them. "
+            "[FFBridge Elo Ratings](https://ffbridge-elo.7nt.info) and "
+            "[FFBridge Statistics](https://ffbridge-stats.7nt.info) are not limited to one direction.",
+        ))
+    else:
+        st.markdown(chrome_text(
+            "no_report_other_games",
+            "Choose another game in the sidebar for a report. The games without one are marked there.",
+        ))
+
+
 def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bool:
     """Lancelot branch of change_game_state. Returns True on error, False on success."""
+    st.session_state.no_report = None
     session_id = _normalize_session_id_arg(session_id)
     with st.spinner(f"Retrieving a list of games for {player_id} ..."):
         if not populate_game_urls_for_player(player_id):
@@ -2061,6 +2104,14 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
         )
         if row.get("status") == "error":
             return _report_failure(row.get("error") or "Postmortem generate failed.")
+        try:
+            df = pm_api.postmortem_dataframe(_service_player(player_id), sid)
+        except pm_api.FfbridgeApiClientError as e:
+            if not e.answer.get("no_report"):
+                raise
+            _open_without_report(e.answer, game_urls[session_id])
+            st.session_state.pop("report_error", None)
+            return False
         _remember_resolved_player_ids(gen)
         meta = row.get("meta")
         if not meta:
@@ -2069,7 +2120,6 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
         listing = game_urls.get(int(sid)) or game_urls.get(session_id)
         if listing and listing.get("date"):
             st.session_state.tournament_date = str(listing["date"])[:10]
-        df = pm_api.postmortem_dataframe(_service_player(player_id), sid)
         if st.session_state.debug_mode:
             debug_capture_df("Final Dataframe", df, source="ffbridge_postmortem_api")
         st.session_state.df = filter_dataframe(df)
@@ -2745,6 +2795,12 @@ def create_ui() -> None:
         ask_sql_query()
 
 
+def drop_session_self_table() -> None:
+    con = get_session_duckdb_connection()
+    when_connection_free(lambda: con.unregister("self"))
+    when_connection_free(lambda: con.execute('DROP TABLE IF EXISTS "self"'))
+
+
 def set_session_self_table(df: pl.DataFrame) -> None:
     """Make df the session's DuckDB table "self".
 
@@ -2753,9 +2809,8 @@ def set_session_self_table(df: pl.DataFrame) -> None:
     ~0.1 s against ~0.01 s on the table. The copy costs ~0.3 s once per
     load, and a report runs ~40 queries.
     """
+    drop_session_self_table()
     con = get_session_duckdb_connection()
-    when_connection_free(lambda: con.unregister("self"))
-    when_connection_free(lambda: con.execute('DROP TABLE IF EXISTS "self"'))
     when_connection_free(lambda: con.register("_self_frame", df))
     try:
         when_connection_free(lambda: con.execute('CREATE TABLE "self" AS SELECT * FROM _self_frame'))
@@ -3063,6 +3118,7 @@ class FFBridgeApp(PostmortemBase):
             'nb_deals': None,
             'deferred_start_report': False,  # Flag to defer report generation until after sidebar refresh
             'report_error': None,
+            'no_report': None,
         }
         
         for key, value in ffbridge_session_vars.items():
@@ -3201,18 +3257,23 @@ class FFBridgeApp(PostmortemBase):
                 _pid = st.session_state.get('player_id') or ''
                 _sid = st.session_state.get('session_id')
                 _sid_str = '' if _sid is None else str(_sid)
+                _no_report = st.session_state.get('no_report')
                 st.markdown(
                     f'<span id="cli-game-meta" '
                     f'data-game-date="{_td}" '
                     f'data-player-id="{_pid}" '
                     f'data-session-id="{_sid_str}" '
+                    f'data-no-report="{both_ways.REASON if _no_report else ""}" '
                     f'style="display:none;"></span>',
                     unsafe_allow_html=True,
                 )
                 try:
-                    print(f"Starting report generation for player_id={st.session_state.player_id}, session_id={st.session_state.session_id}")
-                    self.write_report()
-                    print(f"Report generation completed successfully")
+                    if _no_report:
+                        _render_no_report(_no_report)
+                    else:
+                        print(f"Starting report generation for player_id={st.session_state.player_id}, session_id={st.session_state.session_id}")
+                        self.write_report()
+                        print(f"Report generation completed successfully")
                 except Exception as e:
                     print(f"Exception during report generation: {e}")
                     import traceback

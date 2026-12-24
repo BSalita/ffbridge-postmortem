@@ -57,6 +57,10 @@ class LiveLatestGameTests(unittest.TestCase):
     def setUp(self):
         with svc._live_session_entries_lock:
             svc._live_session_entries.clear()
+        boards = patch.object(svc.create.mlBridgeFFLib, "get_team_session_scores", return_value=[])
+        boards.start()
+        self.addCleanup(boards.stop)
+        self.addCleanup(svc._live_games.clear)
 
     def test_live_game_metadata_reaches_generation(self):
         live = {
@@ -75,6 +79,7 @@ class LiveLatestGameTests(unittest.TestCase):
                 "results_url": "https://www.ffbridge.fr/result/300753",
             },
         }
+        live["games"] = [live["game"]]
         with (
             patch.object(svc.player_games, "last_game", return_value=live),
             patch.object(
@@ -108,6 +113,7 @@ class LiveLatestGameTests(unittest.TestCase):
                 "team_id": 15158159,
             },
         }
+        live["games"] = [live["game"]]
         with (
             patch.object(
                 svc.create,

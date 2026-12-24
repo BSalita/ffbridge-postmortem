@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 import duckdb
 
 import ffbridge_postmortem_service as svc
+from ffbridge_both_ways import NoReport
 from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit, lock_down_duckdb
 
 _MAX_STATEMENTS = 80
@@ -146,9 +147,28 @@ def _load_job(job_id: str, cache_dir: Optional[pathlib.Path] = None) -> Dict[str
     if not path.is_file():
         raise KeyError(f"Unknown group job_id {job_id}")
     job = json.loads(path.read_text(encoding="utf-8"))
+    if job.get("sections"):
+        try:
+            svc.refuse_both_directions(job["player_id"], job["session_id"])
+        except NoReport as exc:  # made before these reports were left out
+            job.update(_instead_of_report(exc))
+        except (OSError, ValueError):
+            pass
     with _LOCK:
         _remember(job, path.parent.parent)
     return job
+
+
+# Only a job without a report has these fields.
+_NO_REPORT_FIELDS = ("no_report", "no_report_fr", "official_result", "meta")
+
+
+def _instead_of_report(exc: NoReport) -> Dict[str, Any]:
+    return {"sections": [], "done": 0, "total": 0, **{key: exc.answer[key] for key in _NO_REPORT_FIELDS}}
+
+
+def _no_report_fields(job: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: job[key] for key in _NO_REPORT_FIELDS if key in job}
 
 
 def _elapsed(job: Dict[str, Any]) -> float:
@@ -179,6 +199,7 @@ def _public_start(job: Dict[str, Any], *, cached: bool) -> Dict[str, Any]:
         "total": job["total"],
         "elapsed_s": _elapsed(job),
         "results_file": _results_file(job),
+        **_no_report_fields(job),
     }
 
 
@@ -413,6 +434,10 @@ def _run_job(job_id: str) -> None:
             con.close()
         if not _cancelled(job_id):
             _mark(job_id, status="done")
+    except NoReport as exc:
+        if not _cancelled(job_id):
+            # Not kept for the next start: the report may come back.
+            _mark(job_id, status="done", cache_key=None, **_instead_of_report(exc))
     except Exception as exc:
         if not _cancelled(job_id):
             _mark(job_id, status="failed", error=str(exc))
@@ -466,6 +491,7 @@ def run_group_status(job_id: str) -> Dict[str, Any]:
         "error": snapshot.get("error"),
         "warning": snapshot.get("warning"),
         "results_file": _results_file(snapshot),
+        **_no_report_fields(snapshot),
     }
 
 
@@ -526,4 +552,5 @@ def run_group_result(
         "warning": snapshot.get("warning"),
         "results_file": _results_file(snapshot),
         "sections": page,
+        **_no_report_fields(snapshot),
     }

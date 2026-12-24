@@ -19,6 +19,8 @@ Pre-game forecasts (pair Elo against the entered field, before seating;
   The player routes still read one cached postmortem:
   GET /postmortems/{player_id}/predictions/boards
   GET /postmortems/{player_id}/predictions/rankings
+A player who sat both North-South and East-West in the game gets no report (ffbridge_both_ways):
+these routes then answer with no_report, no_report_fr, official_result and no rows.
 
 Favorite-group jobs (what the website runs as one postmortem):
   POST /postmortems/{player_id}/run-group
@@ -41,6 +43,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+import ffbridge_both_ways as both_ways
 import ffbridge_entries_forecast as entries_forecast
 import ffbridge_entry_list as entry_list
 import ffbridge_postmortem_create as create
@@ -93,6 +96,12 @@ async def not_found_handler(request, exc: FileNotFoundError) -> JSONResponse:
 @app.exception_handler(KeyError)
 async def key_error_handler(request, exc: KeyError) -> JSONResponse:
     return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(both_ways.NoReport)
+async def no_report_handler(request, exc: both_ways.NoReport) -> JSONResponse:
+    """Not an error: ``no_report`` says why, and official_result is the result over all the boards."""
+    return JSONResponse(content=exc.answer)
 
 
 @app.exception_handler(ValueError)
@@ -161,6 +170,8 @@ def cached_sessions(
     limit: int = Query(100, ge=1, le=500),
 ) -> dict:
     sessions = svc.list_cached_postmortems(player_id)[:limit]
+    if player_id is not None:
+        sessions = svc.mark_left_out(sessions, player_id)
     return {"sessions": sessions, "count": len(sessions)}
 
 
@@ -318,7 +329,10 @@ def group_run_result(
 
 @app.get("/postmortems/{player_id}/meta")
 def postmortem_meta(player_id: str, session_id: Optional[str] = None) -> dict:
-    _df, meta = svc.load_postmortem(player_id, session_id)
+    try:
+        _df, meta = svc.load_postmortem(player_id, session_id)
+    except both_ways.NoReport as exc:
+        return {**exc.answer["meta"], **exc.answer}
     return meta
 
 
@@ -354,7 +368,11 @@ def postmortem_score_source(
     language: Literal["en", "fr"] = Query("en"),
 ) -> dict:
     """Where the pair's score came from: contract, lie of the cards, opening lead, play."""
-    df, meta = svc.load_postmortem(player_id, session_id)
+    try:
+        df, meta = svc.load_postmortem(player_id, session_id)
+    except both_ways.NoReport as exc:
+        message = exc.answer["no_report_fr" if language == "fr" else "no_report"]
+        return {**exc.answer, "why": both_ways.REASON, "message": message, "boards": []}
     return svc.score_source(df, meta, board=board, language=language)
 
 
@@ -502,7 +520,10 @@ def postmortem_schema(
 
 @app.get("/postmortems/{player_id}/parquet")
 def postmortem_parquet(player_id: str, session_id: Optional[str] = None) -> Response:
-    frame, meta = svc.load_postmortem(str(player_id), session_id)
+    try:
+        frame, meta = svc.load_postmortem(str(player_id), session_id)
+    except both_ways.NoReport as exc:  # no table to send
+        return JSONResponse(status_code=409, content={"detail": str(exc), **exc.answer})
     buffer = io.BytesIO()
     frame.write_parquet(buffer, compression="zstd")
     filename = f"df-{meta['session_id']}-{meta.get('matched_player_id') or player_id}.parquet"

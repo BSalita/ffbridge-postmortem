@@ -73,6 +73,16 @@ Board-level statements should select `Result` (integer overtricks) as well as th
 
 Every diff is actual minus predicted. `Rank_Diff` is `Global_Scratch_Rank - Global_Scratch_Rank_Pred`; a positive value means the pair finished lower than predicted, because a smaller rank is better. `Pct_Diff` on a board is `Pct_NS - Pct_NS_Pred`, and on the rankings it is `Global_Scratch_Pct - Global_Scratch_Pct_Pred`; a positive value means the pair scored above the prediction. `Global_Scratch_Rank_Pred` places the pair's predicted percentage among the other pairs' published percentages in the national field, while `Club_Rank_Pred` ranks predictions against the club's predictions.
 
+### Games played in both directions
+
+A report describes a pair in one direction. A player who sat North-South on some boards of a game and East-West on others, as in a Howell movement, gets no report on it. The seats in the data decide, not FFBridge's label of the pair. The other players of the game keep their report.
+
+- Every `/postmortems/{player_id}/...` route for such a game answers with `no_report` and `no_report_fr` (one sentence: the reason and FFBridge's official result over all the boards), `official_result` and no rows. `/parquet` has no table to send, so it answers 409 with the same fields. A report job ends as `done` without sections and with the same fields.
+- Lists of games and the answers about the latest game keep the game, and the row says why there is no report.
+- The page shows the sentence in place of the report. Its hidden element `#cli-game-meta` then has `data-no-report="both_directions"`, so that a program does not wait for a PDF.
+
+`ffbridge_both_ways.py` has the rule, the sentences and the switch: `REPORTS_FOR_BOTH_DIRECTIONS = True` brings the reports back, on the boards of one direction only.
+
 ### 3. Authentication (`ffbridge_auth_playwright.py`)
 - Automated bearer token extraction using Playwright
 - Environment variable management for credentials
