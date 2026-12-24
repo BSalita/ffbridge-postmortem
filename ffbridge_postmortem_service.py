@@ -919,7 +919,10 @@ _COPIES_READ_AT_ONCE = 500
 
 
 def _read_copy_players(copies: pl.DataFrame) -> pl.DataFrame:
-    """The players in the results files of these manifest rows (one copy per session)."""
+    """The players in the results files of these manifest rows (one copy per session).
+
+    A copy whose file is missing or damaged is left out: it must not hide the games of everybody.
+    """
     mapping = json.loads(
         (HIERARCHICAL_DIR / "metadata.json").read_text(encoding="utf-8")
     )["column_mapping"]
@@ -930,8 +933,8 @@ def _read_copy_players(copies: pl.DataFrame) -> pl.DataFrame:
         if entry.get("field"):
             column = column.struct.field(str(entry["field"]))
         seats.append(column.cast(pl.Utf8).alias(seat))
-    parts = [pl.DataFrame(schema=_ARCHIVE_PLAYERS_SCHEMA)]
-    for some in copies.select("session_id", "revision", "results_path").iter_slices(_COPIES_READ_AT_ONCE):
+
+    def read(some: pl.DataFrame) -> pl.DataFrame:
         players = (
             pl.scan_parquet([str(HIERARCHICAL_DIR / path) for path in some["results_path"]])
             .select(pl.col("session_id").cast(pl.Utf8), *seats)
@@ -946,11 +949,20 @@ def _read_copy_players(copies: pl.DataFrame) -> pl.DataFrame:
             .group_by("session_id", maintain_order=True)
             .agg(pl.col("player_id").alias("players"), "both_directions")
         )
-        parts.append(
-            some.join(players, on="session_id", how="left").select(
-                "session_id", "revision", pl.col("players", "both_directions").fill_null([])
-            )
+        return some.join(players, on="session_id", how="left").select(
+            "session_id", "revision", pl.col("players", "both_directions").fill_null([])
         )
+
+    parts = [pl.DataFrame(schema=_ARCHIVE_PLAYERS_SCHEMA)]
+    for some in copies.select("session_id", "revision", "results_path").iter_slices(_COPIES_READ_AT_ONCE):
+        try:
+            parts.append(read(some))
+        except (OSError, pl.exceptions.PolarsError):
+            for one in some.iter_slices(1):
+                try:
+                    parts.append(read(one))
+                except (OSError, pl.exceptions.PolarsError) as exc:
+                    print(f"[ffbridge-postmortem] archived game {one['session_id'][0]} can't be read: {exc!r}", flush=True)
     return pl.concat(parts)
 
 

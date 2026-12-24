@@ -152,6 +152,8 @@ def _load_job(job_id: str, cache_dir: Optional[pathlib.Path] = None) -> Dict[str
             svc.refuse_both_directions(job["player_id"], job["session_id"])
         except NoReport as exc:  # made before these reports were left out
             job.update(_instead_of_report(exc))
+            if exc.answer["official_result"] is None:
+                return job  # not kept: the next question may get the result
         except (OSError, ValueError):
             pass
     with _LOCK:
