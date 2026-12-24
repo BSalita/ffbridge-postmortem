@@ -736,7 +736,8 @@ def chat_input_on_submit() -> None:
 def single_dummy_sample_count_on_change() -> None:
     """Handle single dummy sample count input change event"""
     st.session_state.single_dummy_sample_count = st.session_state.single_dummy_sample_count_number_input
-    change_game_state(st.session_state.player_id, st.session_state.session_id)
+    if st.session_state.get("game_to_open") is None:  # otherwise create_sidebar opens that game
+        change_game_state(st.session_state.player_id, st.session_state.session_id)
     st.session_state.sql_query_mode = False
 
 
@@ -1809,6 +1810,7 @@ def _clear_selected_session(*, clear_games: bool = False) -> None:
         for alias in aliases:
             game_urls.pop(alias, None)
     st.session_state.session_id = None
+    st.session_state.game_to_open = None
     st.session_state.no_report = None
     st.session_state.pop("club_session_ids_selectbox", None)
     st.session_state.pop("_url_loaded_session_key", None)
@@ -2155,21 +2157,48 @@ def _change_game_state_lancelot(player_id: str, session_id: Optional[int]) -> bo
 
 
 def change_game_state(player_id: str, session_id: str) -> bool: # todo: rename to session_id?
+    """Open a game. Returns True on error.
 
+    A click ends the run that is loading it. game_to_open keeps the choice until the game is open or has
+    failed, so that the next run opens it (open_chosen_game): the sidebar shows the new game already, and
+    choosing it again would do nothing.
+    """
     # Keep player_id stable as a string; other parts of the UI (e.g., game_urls_d keys) depend on this.
     player_id = str(player_id) if player_id is not None else player_id
     session_id = _normalize_session_id_arg(session_id)
+    st.session_state.game_to_open = (player_id, session_id)
+    st.session_state.deferred_start_report = False  # the latest choice counts
 
     print(f"=== change_game_state START: player_id={player_id}, session_id={session_id} ===")
 
     st.markdown('<div style="height: 50px;"><a name="top-of-report"></a></div>', unsafe_allow_html=True)
 
     try:
-        return _change_game_state_lancelot(player_id, session_id)
+        failed = _change_game_state_lancelot(player_id, session_id)
     except Exception as e:
         import traceback
         traceback.print_exc()
-        return _report_failure(f"Error preparing Lancelot report: {e}")
+        failed = _report_failure(f"Error preparing Lancelot report: {e}")
+    st.session_state.game_to_open = None
+    return failed
+
+
+def open_game(player_id: str, session_id: Any) -> bool:
+    """Open a game in place of what the page shows. Returns True on error; then no game is open."""
+    failed = change_game_state(player_id, session_id)
+    if failed:
+        st.session_state.session_id = None
+        # create_ui must not take this for an address without a game and open the latest one.
+        st.session_state._url_loaded_session_key = (str(player_id), None)
+    else:
+        st.session_state.sql_query_mode = False
+    return failed
+
+
+def open_chosen_game() -> bool:
+    """Open the game whose loading was ended by a click. Returns True on error."""
+    chosen = st.session_state.get("game_to_open")
+    return chosen is not None and open_game(*chosen)
 
 
 def on_game_url_input_change() -> None:
@@ -2260,6 +2289,10 @@ def _apply_resolved_search_player(player_id: str, license_number: str, query: st
         st.session_state.pop("player_license_number", None)
         st.session_state.player_id = str(player_id)
     _clear_selected_session(clear_games=True)
+    st.session_state.last_search_query = query
+    # Before the list of games is read: a click ends this run, and the next one starts the report.
+    st.session_state.deferred_start_report = True
+    st.session_state.pop("process_go_button_input", None)
     try:
         has_games = populate_game_urls_for_player(st.session_state.player_id)
     except Exception as e:
@@ -2268,6 +2301,7 @@ def _apply_resolved_search_player(player_id: str, license_number: str, query: st
             "Error loading games for player: {error}",
         ).format(error=e)
         st.session_state.player_id = None
+        st.session_state.deferred_start_report = False
         return
 
     if not has_games:
@@ -2277,10 +2311,7 @@ def _apply_resolved_search_player(player_id: str, license_number: str, query: st
                 "No games found for player '{query}'.",
             ).format(query=query)
         st.session_state.player_id = None
-        return
-
-    st.session_state.last_search_query = query
-    st.session_state.deferred_start_report = True
+        st.session_state.deferred_start_report = False
 
 
 def player_search_match_change() -> None:
@@ -2314,6 +2345,7 @@ def player_search_input_on_change_with_query(query: str) -> None:
                 "No player found matching '{query}'. Please check the name or license number and try again.",
             ).format(query=query)
             st.session_state.player_id = None
+            st.session_state.game_to_open = None
             st.session_state.deferred_start_report = False
             _clear_player_search_matches()
             st.session_state.pop("simultane_id", None)
@@ -2348,23 +2380,24 @@ def player_search_input_on_change_with_query(query: str) -> None:
         st.session_state.player_search_error = str(e)
         _clear_player_search_matches()
         st.session_state.player_id = None
+        st.session_state.game_to_open = None
         st.session_state.deferred_start_report = False
 
 
 def player_search_input_on_change() -> None:
-    """Search as soon as the license/name box changes (Enter or leaving the box)."""
+    """Search as soon as the license/name box changes (Enter or leaving the box).
+
+    The search itself runs at the top of create_sidebar, so that its messages land in the main window and
+    the next run can finish it when a click ends this one.
+    """
     input_value = (st.session_state.get("player_search_input") or "").strip()
     st.session_state.player_search_value = input_value
-    if not input_value:
+    if not input_value or input_value.isdigit():
         _clear_player_search_matches()
-        return
-    if input_value.isdigit():
-        # License lookup runs at the top of create_sidebar so its messages land in the main window.
-        _clear_player_search_matches()
+    if input_value:
         st.session_state.process_go_button_input = input_value
-        return
-    # A name: load a unique match, or list several for the selectbox below the box.
-    player_search_input_on_change_with_query(input_value)
+    else:
+        st.session_state.pop("process_go_button_input", None)
 
 
 
@@ -2525,7 +2558,9 @@ def _render_upcoming_entries_sidebar() -> None:
     for row in rows:
         options[_entry_label(row)] = str(row["group_session_id"])
     st.session_state.entry_forecast_options = options
-    if st.session_state.get("entry_forecast_selectbox") not in options:
+    # Also when a game was chosen after the forecast.
+    choice = st.session_state.get("entry_forecast_selectbox")
+    if choice not in options or options[choice] != st.session_state.get("entry_forecast_gsid"):
         st.session_state.entry_forecast_selectbox = none_label
         st.session_state.entry_forecast_gsid = None
     st.sidebar.selectbox(
@@ -2613,14 +2648,12 @@ def _render_entry_forecast(group_session_id: str) -> None:
 
 def club_session_id_on_change() -> None:
     #st.session_state.tournament_session_ids_selectbox = None # clear tournament index whenever club index changes. todo: doesn't seem to update selectbox with new index.
-    _clear_entry_forecast()
-    selection = st.session_state.club_session_ids_selectbox
-    if selection is not None:
-        session_id = _session_id_from_game_option(selection)
-        if change_game_state(st.session_state.player_id, session_id):
-            st.session_state.session_id = None
-        else:
-            st.session_state.sql_query_mode = False
+    selection = st.session_state.get("club_session_ids_selectbox")
+    if selection is None:
+        return  # the box of the previous player, which the browser shows until the next one is drawn
+    st.session_state.entry_forecast_gsid = None
+    st.session_state.pop("process_go_button_input", None)  # typed before
+    open_game(st.session_state.player_id, _session_id_from_game_option(selection))
 
 
 ASSISTANT_LOGO_URL = 'https://github.com/BSalita/ffbridge-postmortem/blob/master/assets/logo_assistant.gif?raw=true' # must have raw=true for github url.
@@ -2938,6 +2971,8 @@ class FFBridgeApp(PostmortemBase):
 
     def chat_input_on_submit(self):
         """The visitor's SQL, stopped after the statistics apps' time limit."""
+        if open_chosen_game():  # asked while that game was loading
+            return
         with sql_time_limit(self.get_session_duckdb_connection(), time.monotonic()):
             super().chat_input_on_submit()
 
@@ -3133,6 +3168,7 @@ class FFBridgeApp(PostmortemBase):
             'person_organization_id': None,
             'nb_deals': None,
             'deferred_start_report': False,  # Flag to defer report generation until after sidebar refresh
+            'game_to_open': None,  # (player_id, session_id) of the game that is loading, see change_game_state
             'report_error': None,
             'no_report': None,
         }
@@ -3229,7 +3265,6 @@ class FFBridgeApp(PostmortemBase):
             try:
                 # url_session_key[0] is the public id from the URL (license
                 # or Lancelot). Aliases were stashed in initialize_session_state.
-                populate_game_urls_for_player(url_session_key[0])
                 failed = change_game_state(
                     url_session_key[0], url_session_key[1]
                 )
@@ -3324,10 +3359,10 @@ class FFBridgeApp(PostmortemBase):
             key="report_language",
         )
         
-        # Process a license typed in the search box OUTSIDE sidebar context (so output goes to main window)
+        # Process a license or name typed in the search box OUTSIDE sidebar context (so output goes to main window)
+        # It is deleted when the search is done: a click ends this run, and the next one searches again.
         if hasattr(st.session_state, 'process_go_button_input'):
             input_value = st.session_state.process_go_button_input
-            del st.session_state.process_go_button_input
             
             # Processing the license in main context (so output goes to main window)
             
@@ -3370,11 +3405,13 @@ class FFBridgeApp(PostmortemBase):
                                     "No games found for license number '{license}'.",
                                 ).format(license=input_value))
                             st.session_state.player_id = None
+                            del st.session_state.process_go_button_input
                             return
                         
                         # Store the original search query for error messages
                         st.session_state.last_search_query = input_value
                         st.session_state.deferred_start_report = True
+                        del st.session_state.process_go_button_input
                         return
                     else:
                         # Multiple players found - this shouldn't happen with exact license numbers
@@ -3391,6 +3428,10 @@ class FFBridgeApp(PostmortemBase):
             else:
                 # If it's a search term, trigger search to show dialog
                 player_search_input_on_change_with_query(input_value)
+            st.session_state.pop('process_go_button_input', None)
+
+        # After the typed player: that is the later choice.
+        open_chosen_game()
         
         # Modal dialog just updates the textbox - user must press Enter to generate report
 
