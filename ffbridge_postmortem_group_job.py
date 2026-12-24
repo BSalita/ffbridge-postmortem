@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 import duckdb
 
 import ffbridge_postmortem_service as svc
+from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit, lock_down_duckdb
 
 _MAX_STATEMENTS = 80
 _MAX_SQL_CHARS = 20000
@@ -331,7 +332,8 @@ def start_run_group(
 def _execute_statement(con: Any, sql: str, meta: Dict[str, Any], limit: int) -> Dict[str, Any]:
     prepared = svc.prepare_postmortem_sql(sql, meta)
     try:
-        result = svc.polars_result(con.execute(prepared))
+        with sql_time_limit(con, time.monotonic()):
+            result = svc.polars_result(con.execute(prepared))
     except Exception as exc:
         return {
             "error": str(exc),
@@ -368,9 +370,11 @@ def _run_job(job_id: str) -> None:
         frame, warning = _prepare_frame(df, meta, job["statements"])
         if warning:
             _mark(job_id, warning=warning)
-        con = duckdb.connect(config={"enable_external_access": "false"})
+        con = duckdb.connect(
+            config={"threads": _DUCKDB_THREADS, "memory_limit": DEFAULT_SQL_MEMORY_LIMIT, "temp_directory": ""}
+        )
         try:
-            con.execute(f"SET threads={_DUCKDB_THREADS}")
+            lock_down_duckdb(con)
             with _LOCK:
                 _CONNECTIONS[job_id] = con
             # A native table: queries on the ~6,800-column registered Polars

@@ -167,6 +167,7 @@ from mlBridge.mlBridgeAugmentLib import (
 )
 from mlBridge.mlBridgeScoreSourceReport import columns_to_read, render_score_source_section
 from mlBridge.mlBridgeShadowLib import render_replay_section
+from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit, lock_down_duckdb
 from mlBridge.mlBridgePostmortemLib import (
     PostmortemBase,
     attach_hand_expectations,
@@ -769,8 +770,15 @@ org_id_on_change = generic_input_on_change
 player_license_number_on_change = generic_input_on_change
 
 
+def can_clear_cache() -> bool:
+    """Only on a developer's own PC: all visitors, the API and the chatbot tools share the cache folder."""
+    return 'development' in os.getenv('STREAMLIT_ENV', '').split(',')
+
+
 def clear_cache() -> None:
     """Clear all cache files in the cache directory"""
+    if not can_clear_cache():
+        return
     cache_dir = pathlib.Path(st.session_state.cache_dir)
     if cache_dir.exists():
         cleared_count = 0
@@ -2773,6 +2781,15 @@ def render_replay_section_for_session(source: str, pdf_assets: list) -> None:
                           pdf_assets)
 
 
+# Visitors type SQL on this page, so it works on the session's own tables only: DuckDB opens no file, no other
+# database and no extension, and SQL can't change the settings back. Locked after connect, not in its config: that
+# would leave the file ':memory:' in the app's folder open to SQL, as a temporary folder would be ('': none).
+def open_session_duckdb():
+    con = duckdb.connect(config={'memory_limit': DEFAULT_SQL_MEMORY_LIMIT, 'temp_directory': ''})
+    lock_down_duckdb(con)
+    return con
+
+
 def get_session_duckdb_connection():
     """Legacy function - use app.get_session_duckdb_connection instead"""
     if 'app' in st.session_state:
@@ -2780,7 +2797,7 @@ def get_session_duckdb_connection():
     else:
         # Fallback for backward compatibility
         if 'con' not in st.session_state or st.session_state.con is None:
-            st.session_state.con = duckdb.connect()
+            st.session_state.con = open_session_duckdb()
             print(f"Created new DuckDB connection for session")
         return st.session_state.con
 
@@ -2830,6 +2847,17 @@ class FFBridgeApp(PostmortemBase):
     def __init__(self):
         super().__init__()
         # App-specific initialization
+
+    def get_session_duckdb_connection(self):
+        """The session's connection (open_session_duckdb). PostmortemBase opens it through this method too."""
+        if st.session_state.get('db_connection') is None:
+            st.session_state.db_connection = open_session_duckdb()
+        return st.session_state.db_connection
+
+    def chat_input_on_submit(self):
+        """The visitor's SQL, stopped after the statistics apps' time limit."""
+        with sql_time_limit(self.get_session_duckdb_connection(), time.monotonic()):
+            super().chat_input_on_submit()
 
     def render_score_source(self, pdf_assets: list) -> None:
         """Where the pair's score came from (mlBridgeScoreSourceReport)."""
@@ -3430,7 +3458,7 @@ class FFBridgeApp(PostmortemBase):
                 key='single_dummy_sample_count_number_input'
             )
 
-            if st.button('Clear Cache', help='Clear cached files'):
+            if can_clear_cache() and st.button('Clear Cache', help='Clear cached files'):
                 clear_cache()
 
             if st.session_state.debug_favorites is not None:
