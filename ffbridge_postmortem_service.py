@@ -12,6 +12,8 @@ Env:
   FFBRIDGE_POSTMORTEM_CACHE_DIR  cache directory (default ./cache next to this file)
 """
 
+import hashlib
+import io
 import json
 import os
 import pathlib
@@ -658,9 +660,80 @@ def attach_opening_lead(frame: pl.DataFrame, session_id: Optional[str]) -> pl.Da
 
 
 # (manifest path, mtime) -> one row per (player_id, session_id, Date) in the
-# hierarchical archive. Scanning every session's player ids takes ~1.5 s.
+# hierarchical archive.
 _player_sessions_cache: Dict[Tuple[str, float], pl.DataFrame] = {}
 _player_sessions_lock = threading.Lock()
+
+# The players of each archived copy, stored beside the archive: a SHA-256 checksum, then a
+# Parquet table. A copy never changes, so only copies that are not in this file yet are
+# read. The page and the service both use it, and it can be deleted at any time.
+ARCHIVE_PLAYERS_FILENAME = "players.bin"
+_ARCHIVE_PLAYERS_SCHEMA = {"session_id": pl.String, "revision": pl.String, "players": pl.List(pl.String)}
+_COPIES_READ_AT_ONCE = 500
+
+
+def _read_copy_players(copies: pl.DataFrame) -> pl.DataFrame:
+    """The players in the results files of these manifest rows (one copy per session)."""
+    mapping = json.loads(
+        (HIERARCHICAL_DIR / "metadata.json").read_text(encoding="utf-8")
+    )["column_mapping"]
+    seats = []
+    for seat in "NESW":
+        entry = mapping[f"Player_ID_{seat}"]
+        column = pl.col(str(entry["storage_column"]))
+        if entry.get("field"):
+            column = column.struct.field(str(entry["field"]))
+        seats.append(column.cast(pl.Utf8).alias(seat))
+    parts = [pl.DataFrame(schema=_ARCHIVE_PLAYERS_SCHEMA)]
+    for some in copies.select("session_id", "revision", "results_path").iter_slices(_COPIES_READ_AT_ONCE):
+        players = (
+            pl.scan_parquet([str(HIERARCHICAL_DIR / path) for path in some["results_path"]])
+            .select(pl.col("session_id").cast(pl.Utf8), *seats)
+            .unpivot(index="session_id", value_name="player_id")
+            .drop_nulls("player_id")
+            .select("session_id", "player_id")
+            .unique()
+            .collect(engine="streaming")  # the in-memory engine takes up to 6 GB for the whole archive
+            .group_by("session_id")
+            .agg(pl.col("player_id").sort().alias("players"))
+        )
+        parts.append(
+            some.join(players, on="session_id", how="left").select(
+                "session_id", "revision", pl.col("players").fill_null([])
+            )
+        )
+    return pl.concat(parts)
+
+
+def _stored_copy_players(path: pathlib.Path) -> pl.DataFrame:
+    """The stored list; empty when there is none or the file is damaged."""
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        why = repr(exc)
+    else:
+        digest, table = content[:32], content[32:]
+        why = "damaged"
+        if hashlib.sha256(table).digest() == digest:
+            stored = pl.read_parquet(io.BytesIO(table))
+            if dict(stored.schema) == _ARCHIVE_PLAYERS_SCHEMA:
+                return stored
+            why = "other columns"
+    print(f"[ffbridge-postmortem] {path} is made from every archived game: {why}", flush=True)
+    return pl.DataFrame(schema=_ARCHIVE_PLAYERS_SCHEMA)
+
+
+def _store_copy_players(players: pl.DataFrame, path: pathlib.Path) -> None:
+    table = io.BytesIO()
+    players.write_parquet(table, compression="zstd")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        temporary.write_bytes(hashlib.sha256(table.getvalue()).digest() + table.getvalue())
+        os.replace(temporary, path)
+    except OSError as exc:  # the answer doesn't need the file
+        print(f"[ffbridge-postmortem] {path} not written: {exc!r}", flush=True)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _hierarchical_player_sessions() -> pl.DataFrame:
@@ -672,30 +745,18 @@ def _hierarchical_player_sessions() -> pl.DataFrame:
         if cached is not None:
             return cached
         manifest = normalized.latest_hierarchical_manifest(HIERARCHICAL_DIR)
-        mapping = json.loads(
-            (HIERARCHICAL_DIR / "metadata.json").read_text(encoding="utf-8")
-        )["column_mapping"]
-        seats = []
-        for seat in "NESW":
-            entry = mapping[f"Player_ID_{seat}"]
-            column = pl.col(str(entry["storage_column"]))
-            if entry.get("field"):
-                column = column.struct.field(str(entry["field"]))
-            seats.append(column.cast(pl.Utf8).alias(seat))
+        copy = ["session_id", "revision"]
+        path = HIERARCHICAL_DIR / ARCHIVE_PLAYERS_FILENAME
+        known = _stored_copy_players(path).join(manifest, on=copy, how="semi")
+        missing = manifest.join(known, on=copy, how="anti")
+        if missing.height:
+            known = pl.concat([known, _read_copy_players(missing)])
+            _store_copy_players(known, path)
         frame = (
-            pl.scan_parquet(
-                [str(HIERARCHICAL_DIR / path) for path in manifest["results_path"]]
-            )
-            .select(pl.col("session_id").cast(pl.Utf8), *seats)
-            .unpivot(index="session_id", value_name="player_id")
-            .drop_nulls("player_id")
-            .select("player_id", "session_id")
-            .unique()
-            .collect()
-            .join(
-                manifest.select(pl.col("session_id").cast(pl.Utf8), "Date"),
-                on="session_id",
-            )
+            known.join(manifest.select(*copy, "Date"), on=copy)
+            .explode("players")
+            .drop_nulls("players")
+            .select(pl.col("players").alias("player_id"), "session_id", "Date")
         )
         _player_sessions_cache.clear()
         _player_sessions_cache[key] = frame
