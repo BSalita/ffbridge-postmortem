@@ -108,6 +108,8 @@ class BothWaysTests(unittest.TestCase):
             (twice, "FFBridge lists Player 10 in several pairs of this game, each with a result of its own.",
              "la FFBridge inscrit Player 10 dans plusieurs paires de cette partie, chacune avec son propre résultat."),
             ([], "FFBridge has not published the official result yet.", "la FFBridge n'a pas encore publié le résultat officiel."),
+            ([RANKING[0], {**RANKING[1], "sessionScore": None}], "FFBridge has not published the official result yet.",
+             "la FFBridge n'a pas encore publié le résultat officiel."),
             (RANKING[:1], "FFBridge's official result over all the boards can't be read just now.",
              "le résultat officiel de la FFBridge sur l'ensemble des donnes n'a pas pu être lu."),
         ):
@@ -119,6 +121,15 @@ class BothWaysTests(unittest.TestCase):
                 for answer in answers:
                     self.assertEqual((answer["no_report"], answer["no_report_fr"]), (ENGLISH + english, FRENCH + french))
                     self.assertIsNone(answer["official_result"])
+
+    def test_the_place_is_the_one_in_ffbridge_s_own_list(self):
+        for rows, place in (
+            ([_pair(903, 14, 70.0, 1), _pair(901, 10, 64.5, 2), _pair(902, 12, 80.0, 1, "EW")], ", 2nd of 2 pairs"),  # by direction
+            ([_pair(903, 14, 70.0, 1), _pair(901, 10, 64.5, 1), _pair(902, 12, 40.0, 2)], ""),  # lists that have no name
+        ):
+            self._save_ranking(rows)
+            told = self._get("/postmortems/10/meta", session_id="100")["no_report"]
+            self.assertEqual(told, ENGLISH + f"FFBridge's official result over all the boards is 64.50%{place}.")
 
     def test_a_game_in_imps(self):
         self._archive(_game(pct=8.0).with_columns(Pct_EW=-pl.col("Pct_NS")), age=60)

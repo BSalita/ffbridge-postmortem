@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import requests
 
+import ffbridge_places as places
 import ffbridge_postmortem_create as create
 
 
@@ -491,30 +492,11 @@ def _personal_ranking(session_id: str, license_number: str) -> Optional[Dict[str
         raise
 
 
-def _local_rank(rows: Iterable[Dict[str, Any]], team_id: Any) -> Optional[int]:
-    """The pair's place in its club: by score, then by FFBridge's own rank in the whole game.
-
-    Pairs share a place if both are equal. Most games of one club have a list for
-    each direction; there the rank says nothing about a pair of the other direction.
-    """
-    missing = float("inf")
-    pairs = {}
-    for row in rows:
-        score, rank, team = row.get("sessionScore"), row.get("rank"), row.get("team") or {}
-        pairs[str(team.get("id"))] = (
-            missing if score is None else -float(score),
-            missing if rank is None else rank,
-            row.get("orientation") or team.get("orientation"),
-        )
-    own = pairs.get(str(team_id))
-    if own is None:
-        return None
-    ordered = sorted(pair[:2] for pair in pairs.values())
-    one_list = all(a[1] < b[1] for a, b in zip(ordered, ordered[1:]) if a[0] < b[0])
-    return 1 + sum(
-        score < own[0] or (score == own[0] and rank < own[1] and (one_list or direction == own[2]))
-        for score, rank, direction in pairs.values()
-    )
+def _pair(row: Dict[str, Any]) -> places.Pair:
+    """A row of FFBridge's ranking as ffbridge_places reads it."""
+    score = row.get("sessionScore")
+    direction = row.get("orientation") or (row.get("team") or {}).get("orientation")
+    return places.Pair(None if score is None else float(score), row.get("rank"), direction or None)
 
 
 def _session_club_context(session_id: str, club_code: str) -> Dict[str, Any]:
@@ -553,14 +535,19 @@ def _game(
     all_rows = create.mlBridgeFFLib.get_session_ranking(int(candidate["session_id"]))
     team = ranking.get("team") or {}
     own_row = next(
-        (row for row in all_rows if str((row.get("team") or {}).get("id")) == str(team.get("id"))),
-        ranking,
+        (row for row in all_rows if str((row.get("team") or {}).get("id")) == str(team.get("id"))), None
     )
     # A national game names the club of each pair. A game of one club names none, in any row.
-    simultaneous_id = str(own_row.get("simultaneousId") or "")
+    simultaneous_id = str((own_row or ranking).get("simultaneousId") or "")
     local_rows = [
         row for row in all_rows if str(row.get("simultaneousId") or "") == simultaneous_id
     ]
+    own, pairs = _pair(own_row or ranking), [_pair(row) for row in all_rows]
+    # FFBridge gives every pair the first place until it has the scores.
+    published = not create.ranking_unpublished(all_rows)
+    ranked = published and own_row is not None
+    two_lists = ranked and places.by_direction(pairs)
+    list_size = places.list_size(own, pairs) if ranked else None
     club_code = simultaneous_id or str(candidate.get("club_code") or "")
     candidate = {
         **candidate,
@@ -577,11 +564,9 @@ def _game(
         )
     target = players[target_index]
     partner = players[1 - target_index]
-    orientation = str(ranking.get("orientation") or team.get("orientation") or "")
-    seats = ("North", "South") if orientation == "NS" else ("East", "West")
-    target_seat = seats[target_index]
-    partner_seat = seats[1 - target_index]
-    local_position = _local_rank(local_rows, team.get("id"))
+    seats = {"NS": ("North", "South"), "EW": ("East", "West")}.get(own.direction or "", (None, None))
+    if len(pairs) > 1 and len({pair.direction for pair in pairs}) == 1:  # the same for every pair: it says nothing
+        seats = (None, None)
     in_imps = candidate.get("scoring") == "imp"
     raw_date = str(candidate.get("raw_date") or "")
     moment = _MOMENTS.get(str(candidate.get("moment") or "").upper())
@@ -602,18 +587,24 @@ def _game(
         "moment": moment,
         "club_code": club_code or None,
         "club_name": candidate.get("club_name"),
+        # FFBridge's place in its list of the pair's direction, if the game has such lists.
+        "direction": own.direction if two_lists else None,
+        "direction_rank": own.rank if two_lists else None,
+        "direction_team_count": list_size if two_lists else None,
+        # The place among all pairs of the club. With two lists FFBridge has none, so it is counted here.
         "team_count": len(local_rows),
-        "local_rank": local_position,
-        "general_rank": ranking.get("rank"),
-        "general_team_count": None if create.ranking_unpublished(all_rows) else len(all_rows),
+        "local_rank": places.overall(own, map(_pair, local_rows), two_lists) if ranked else None,
+        # FFBridge's own place, and how many pairs are in the list that it belongs to.
+        "general_rank": ranking.get("rank") if published else None,
+        "general_team_count": list_size,
         "theoretical_rank": ranking.get("theoreticalRank"),
         "section": ranking.get("section") or team.get("section"),
         "table_number": ranking.get("tableNumber") or team.get("startTableNumber"),
         "team_id": team.get("id"),
         "player_name": _person_name(target),
-        "player_seat": target_seat,
+        "player_seat": seats[target_index],
         "partner_name": _person_name(partner),
-        "partner_seat": partner_seat,
+        "partner_seat": seats[1 - target_index],
         "percentage": None if in_imps else ranking.get("sessionScore"),
         "imps": ranking.get("sessionScore") if in_imps else None,
         "scope": candidate.get("scope"),
@@ -629,6 +620,10 @@ def _game(
     return game
 
 
+def _place(rank: int, pairs: int) -> str:
+    return f"{_ordinal(rank)} of {pairs}"
+
+
 def _named(*parts: tuple[str, Any]) -> str:
     """For example 'G. 16, TH. 90'; a part without a value is left out."""
     return ", ".join(f"{name} {value}" for name, value in parts if value is not None)
@@ -639,14 +634,23 @@ def format_game_summary(game: Dict[str, Any]) -> str:
     day, month, year = game["date"].split("-")[::-1]
     teams = f"{game['team_count']} équipes" if game["team_count"] else None
     finish = game["player_name"]
-    if game["local_rank"] is not None:
-        finish += f" finished {_ordinal(game['local_rank'])} of {game['team_count']}"
-    ranks = _named(("G.", game["general_rank"]), ("TH.", game["theoretical_rank"]))
+    overall = (game["local_rank"], game["team_count"])
+    in_direction = (game["direction_rank"], game["direction_team_count"])
+    if game["direction_rank"] is not None:
+        side = "North-South" if game["direction"] == "NS" else "East-West"
+        finish += f" finished {_place(*in_direction)} {side}, {_place(*overall)} overall"
+    elif game["local_rank"] is not None:
+        finish += f" finished {_place(*overall)}"
+    # FFBridge's place is told apart only if it belongs to another list, as in a national game.
+    general = (game["general_rank"], game["general_team_count"])
+    ranks = _named(
+        ("G.", None if general in (in_direction, overall) else game["general_rank"]), ("TH.", game["theoretical_rank"])
+    )
     if ranks:
         finish += f" ({ranks})"
     section_table = _named(("Série", game["section"]), ("table", game["table_number"]))
     score, unit = (game["percentage"], "%") if game["imps"] is None else (game["imps"], "IMP")
-    if game.get("no_report"):  # sat in both directions, so the seats of the list are half the truth
+    if game["player_seat"] is None:
         partnership = f"partner {game['partner_name']}" if game["partner_name"] else None
     else:
         partnership = (
@@ -792,6 +796,9 @@ def _game_from_index_row(row: Dict[str, Any], display_name: str) -> Dict[str, An
         "moment": None,
         "club_code": row.get("organization_id") or row.get("club_id") or row.get("club_code"),
         "club_name": club,
+        "direction": None,
+        "direction_rank": None,
+        "direction_team_count": None,
         "team_count": None,
         "local_rank": None,
         "general_rank": None,

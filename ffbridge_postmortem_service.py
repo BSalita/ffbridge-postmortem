@@ -28,6 +28,7 @@ import polars as pl
 
 import ffbridge_both_ways as both_ways
 import ffbridge_deal_check as deal_check
+import ffbridge_places as places
 import ffbridge_postmortem_archive as archive
 import ffbridge_postmortem_create as create
 import ffbridge_postmortem_normalized as normalized
@@ -372,6 +373,10 @@ _missing_results: Dict[Tuple[str, str], Tuple[float, str]] = {}
 _MISSING_RESULT_TTL_S = 60.0
 
 
+def _pairs(ranking: pl.DataFrame) -> List[places.Pair]:
+    return [places.Pair(*row) for row in ranking.select("sessionScore", "rank", "orientation").rows()]
+
+
 def _official_result(stored_id: str, session_id: str, in_imps: bool) -> Dict[str, Any]:
     """The pair's score over all its boards and its place in FFBridge's own list, or ``missing``: why there is none."""
     import ffbridge_session_predictions as session_predictions
@@ -393,13 +398,14 @@ def _official_result(stored_id: str, session_id: str, in_imps: bool) -> Dict[str
             )
             if own.height > 1:
                 return {"missing": both_ways.SEVERAL_PAIRS}
-            score = float(own["sessionScore"][0])
-            return {
-                "percentage": None if in_imps else score,
-                "imps": score if in_imps else None,
-                "place": own["rank"][0],
-                "pairs": ranking.height,
-            }
+            pair, *_ = _pairs(own)
+            if pair.score is not None:
+                return {
+                    "percentage": None if in_imps else pair.score,
+                    "imps": pair.score if in_imps else None,
+                    "place": pair.rank,
+                    "pairs": places.list_size(pair, _pairs(ranking)),
+                }
     except Exception as exc:  # the sentence is right without the result
         print(f"[ffbridge-postmortem] official result of session {session_id} not read: {exc!r}", flush=True)
         missing = both_ways.UNREAD
@@ -540,7 +546,7 @@ def _latest_result(game: Dict[str, Any]) -> Dict[str, Any]:
     """The official result as the latest-game lookup has read it."""
     if game["percentage"] is None and game["imps"] is None:
         return {"missing": both_ways.UNREAD}
-    if game["general_team_count"] is None:
+    if game["general_rank"] is None:
         return {"missing": both_ways.UNPUBLISHED}
     return {
         "percentage": game["percentage"],
@@ -557,7 +563,7 @@ def _mark_latest_games(found: Dict[str, Any]) -> Dict[str, Any]:
         archived = _left_out(stored_id, str(game["session_id"]))
         if not archived and not _live_game_left_out(game, stored_id):
             continue
-        game.update(both_ways.LISTED)
+        game.update(both_ways.LISTED, player_seat=None, partner_seat=None)
         if archived and game["percentage"] is None and game["imps"] is None:
             result = _no_report_from_copy(f"lancelot:{stored_id}", stored_id, str(game["session_id"]))["official_result"]
             if result:

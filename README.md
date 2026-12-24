@@ -83,6 +83,16 @@ A report describes a pair in one direction. A player who sat North-South on some
 
 `ffbridge_both_ways.py` has the rule, the sentences and the switch: `REPORTS_FOR_BOTH_DIRECTIONS = True` brings the reports back, on the boards of one direction only.
 
+### Places
+
+FFBridge ranks most games of one club in a list for each direction, and every other game in one list for all pairs. An answer about the latest game therefore has these fields:
+
+- `direction_rank` of `direction_team_count`: FFBridge's place in its list of the pair's `direction` (`NS` or `EW`). All three are empty if the game has no such lists.
+- `local_rank` of `team_count`: the place among all pairs of the club, both directions together. FFBridge has no such list for a game that it ranks by direction, so there it is counted here, from the official results.
+- `general_rank` of `general_team_count`: FFBridge's own place, in the list that it has: the whole field of a national game, the direction, or the one list of a game of one club. The count is empty if the ranking doesn't tell which list it is.
+
+`summary` says the place in the direction first: "finished 1st of 11 North-South, 5th of 21 overall". A game with one list has one place. There is no place before FFBridge has the results, and no seat if FFBridge names no direction. `ffbridge_places.py` holds the rule: FFBridge's ranking doesn't name its lists, but the places show them.
+
 ### 3. Authentication (`ffbridge_auth_playwright.py`)
 - Automated bearer token extraction using Playwright
 - Environment variable management for credentials

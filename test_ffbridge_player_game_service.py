@@ -8,12 +8,13 @@ import ffbridge_player_game_service as games
 import ffbridge_postmortem_create as create
 
 
-def _ranking_row(team_id: int, score: float) -> dict:
-    return {
-        "sessionScore": score,
-        "simultaneousId": 5802079,
-        "team": {"id": team_id},
-    }
+def _national_ranking(scores: dict, elsewhere: list) -> list:
+    """A national game: these pairs ({team: score}) of club 5802079, and pairs of another club."""
+    rows = [
+        {"sessionScore": score, "simultaneousId": club, "orientation": "EW" if team % 2 else "NS", "team": {"id": team}}
+        for club, pairs in ((5802079, scores), (5000002, dict(enumerate(elsewhere, 1000)))) for team, score in pairs.items()
+    ]
+    return [{**row, "rank": 1 + sum(other["sessionScore"] > row["sessionScore"] for other in rows)} for row in rows]
 
 
 def _http_error(status_code: int) -> requests.HTTPError:
@@ -57,27 +58,6 @@ class PlayerGameSummaryTests(unittest.TestCase):
         self.assertEqual([row["group_id"] for row in result], ["21333"])
         self.assertEqual(result[0]["season_label"], "2026/2027")
 
-    def test_tied_pairs_take_the_place_that_ffbridge_gives_them(self):
-        def place(team_id, *rows):
-            return games._local_rank(
-                [{"sessionScore": score, "rank": rank, "team": {"id": team}} for team, score, rank in rows], team_id
-            )
-
-        one_club = ((1, 60.0, 1), (2, 55.0, 2), (30, 55.0, 2), (4, 50.0, 4))
-        self.assertEqual([place(team, *one_club) for team in (1, 2, 30, 4)], [1, 2, 2, 4])
-        many_clubs = ((30, 55.0, 21), (2, 55.0, 20), (4, 50.0, 90))
-        self.assertEqual([place(team, *many_clubs) for team in (2, 30, 4)], [1, 2, 3])
-        two_lists = [
-            {"sessionScore": score, "rank": rank, "orientation": direction, "team": {"id": team}}
-            for team, score, rank, direction in (
-                (1, 60.0, 1, "NS"), (2, 58.0, 1, "EW"), (3, 57.0, 2, "EW"), (4, 55.0, 3, "EW"), (5, 55.0, 2, "NS"),
-            )
-        ]
-        self.assertEqual([games._local_rank(two_lists, team) for team in (1, 2, 3, 4, 5)], [1, 2, 3, 4, 4])
-        in_imps = ((1, 0.0, 2), (2, -12.5, 3), (3, 8.0, 1), (4, None, None))
-        self.assertEqual([place(team, *in_imps) for team in (3, 1, 2, 4)], [1, 2, 3, 4])
-        self.assertIsNone(place(99, *in_imps))
-
     def test_formats_requested_rich_summary(self):
         candidate = {
             "session_id": "300900",
@@ -116,13 +96,10 @@ class PlayerGameSummaryTests(unittest.TestCase):
                 },
             },
         }
-        full_ranking = [
-            _ranking_row(1, 65),
-            _ranking_row(2, 62),
-            _ranking_row(3, 60),
-            _ranking_row(99, 57.8),
-            *[_ranking_row(team_id, 57 - team_id / 100) for team_id in range(4, 20)],
-        ]
+        full_ranking = _national_ranking(
+            {1: 65, 2: 62, 3: 60, 99: 57.8, **{team_id: 57 - team_id / 100 for team_id in range(4, 20)}},
+            elsewhere=[75 - number for number in range(12)],
+        )
         resolved = create.ResolvedPlayer(
             "246273",
             "9500754",
@@ -143,6 +120,8 @@ class PlayerGameSummaryTests(unittest.TestCase):
 
         self.assertEqual(result["local_rank"], 4)
         self.assertEqual(result["team_count"], 20)
+        self.assertEqual((result["general_rank"], result["general_team_count"]), (16, 32))
+        self.assertIsNone(result["direction_rank"])
         self.assertEqual(result["player_seat"], "West")
         self.assertEqual(result["partner_seat"], "East")
         self.assertEqual(
@@ -418,13 +397,13 @@ def _person(number: int, first: str, last: str) -> dict:
     return {"id": number, "ffbId": 9000000 + number - 499, "migrationId": number + 200, "firstName": first, "lastName": last}
 
 
-def _pair(team_id: int, score: float, rank: int, *names: tuple, club: int | None = None) -> dict:
+def _pair(team_id: int, score: float, rank: int, *names: tuple, club: int | None = None, direction: str = "NS") -> dict:
     """A row of a ranking; a game of one club has no simultaneousId."""
     players = names or ((team_id * 10, "Zoe", "INVENTED"), (team_id * 10 + 1, "Yan", "INVENTED"))
     return {
-        "sessionScore": score, "simultaneousId": club, "rank": rank, "theoreticalRank": 7, "orientation": "NS",
+        "sessionScore": score, "simultaneousId": club, "rank": rank, "theoreticalRank": 7, "orientation": direction,
         "section": "A", "tableNumber": 3,
-        "team": {"id": team_id, "orientation": "NS", **{f"player{i}": _person(*name) for i, name in enumerate(players, 1)}},
+        "team": {"id": team_id, "orientation": direction, **{f"player{i}": _person(*name) for i, name in enumerate(players, 1)}},
     }
 
 
@@ -433,7 +412,9 @@ class OneBadGameTests(unittest.TestCase):
 
     def setUp(self):
         self.ann = _pair(1, 55.5, 2, (500, "Ann", "INVENTED"), (501, "Ben", "INVENTED"))
-        self.rows = {number: [_pair(2, 60.0, 1), self.ann, _pair(3, 40.0, 3)] for number in ("101", "102", "103", "104")}
+        self.rows = {
+            number: [_pair(2, 60.0, 1), self.ann, _pair(3, 40.0, 3, direction="EW")] for number in ("101", "102", "103", "104")
+        }
         self.personal = dict.fromkeys(self.rows, self.ann)
         candidates = [
             {
@@ -468,7 +449,60 @@ class OneBadGameTests(unittest.TestCase):
     def test_a_game_of_one_club_has_a_place(self):
         game = self._lookup()["games"][0]
         self.assertEqual((game["local_rank"], game["team_count"], game["club_code"]), (2, 3, "5000001"))
-        self.assertIn("3 équipes · INVENTED Ann finished 2nd of 3 (G. 2, TH. 7) · Série A, table 3", game["summary"])
+        self.assertEqual((game["general_rank"], game["general_team_count"], game["direction_rank"]), (2, 3, None))
+        self.assertIn("3 équipes · INVENTED Ann finished 2nd of 3 (TH. 7) · Série A, table 3", game["summary"])
+
+    def _play(self, *rows: tuple) -> dict:
+        """Game 104 with this ranking of (score, FFBridge's place, direction); the first pair is Ann's."""
+        ann, *others = rows
+        names = (500, "Ann", "INVENTED"), (501, "Ben", "INVENTED")
+        self.personal["104"] = _pair(1, ann[0], ann[1], *names, direction=ann[2])
+        self.rows["104"] = [
+            _pair(1, ann[0], ann[1], *names, direction=ann[2]),
+            *(_pair(team, score, rank, direction=direction) for team, (score, rank, direction) in enumerate(others, 2)),
+        ]
+        return self._lookup()["games"][0]
+
+    def test_a_game_with_a_list_for_each_direction_has_two_places(self):
+        """FFBridge's place among the 11 pairs of the direction comes first, then the place among all 21."""
+        north_south = [(55.57 - 2 * place, place + 1, "NS") for place in range(1, 11)]
+        east_west = [(66.0 - 2.5 * place, place, "EW") for place in range(1, 11)]
+        game = self._play((55.57, 1, "NS"), *north_south, *east_west)
+        self.assertEqual((game["direction"], game["direction_rank"], game["direction_team_count"]), ("NS", 1, 11))
+        self.assertEqual((game["local_rank"], game["team_count"]), (5, 21))
+        self.assertEqual((game["general_rank"], game["general_team_count"]), (1, 11))
+        self.assertIn(
+            "21 équipes · INVENTED Ann finished 1st of 11 North-South, 5th of 21 overall (TH. 7) · Série A, table 3 · "
+            "INVENTED Ann North, INVENTED Ben South · 55,57 %",
+            game["summary"],
+        )
+
+    def test_ties_stand_as_ffbridge_counts_them(self):
+        """Ann shares the second place East-West, and her score is that of a North-South pair as well."""
+        game = self._play(
+            (54.0, 2, "EW"), (54.01, 2, "EW"), (60.0, 1, "EW"), (40.0, 4, "EW"), (61.0, 1, "NS"), (54.0, 2, "NS"), (45.0, 3, "NS"),
+        )
+        self.assertIn("finished 2nd of 4 East-West, 3rd of 7 overall (TH. 7)", game["summary"])
+
+    def test_one_list_gives_one_place_and_no_seats_that_ffbridge_does_not_name(self):
+        for direction in ("", "NS"):
+            with self.subTest(direction):
+                game = self._play((52.0, 2, direction), (60.0, 1, direction), (52.0, 2, direction), (40.0, 4, direction))
+                self.assertEqual((game["player_seat"], game["partner_seat"], game["direction_rank"]), (None, None, None))
+                self.assertIn("finished 2nd of 4 (TH. 7) · Série A, table 3 · partner INVENTED Ben · 52,00 %", game["summary"])
+
+    def test_places_in_imps_go_by_the_result_of_ffbridge(self):
+        with patch.object(games, "_session_club_context", return_value={"scoring": "imp"}):
+            game = self._play((-3.0, 2, "NS"), (12.0, 1, "NS"), (3.0, 1, "EW"), (-12.0, 2, "EW"))
+        self.assertEqual((game["percentage"], game["imps"]), (None, -3.0))
+        self.assertIn("finished 2nd of 2 North-South, 3rd of 4 overall (TH. 7)", game["summary"])
+        self.assertTrue(game["summary"].endswith("-3,00 IMP"), game["summary"])
+
+    def test_nobody_has_a_place_before_the_results(self):
+        game = self._play((0.0, 1, "NS"), (0.0, 1, "NS"), (0.0, 1, "EW"))
+        for name in ("local_rank", "direction_rank", "direction_team_count", "general_rank", "general_team_count"):
+            self.assertIsNone(game[name], name)
+        self.assertNotIn("finished", game["summary"])
 
     def test_the_club_of_a_national_game_is_the_pair_s_own(self):
         """Also when the player's own answer doesn't name it."""
