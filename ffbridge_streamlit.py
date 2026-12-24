@@ -169,6 +169,7 @@ from mlBridge.mlBridgeScoreSourceReport import columns_to_read, render_score_sou
 from mlBridge.mlBridgeShadowLib import render_replay_section
 from mlBridge.mlBridgeApiCommon import DEFAULT_SQL_MEMORY_LIMIT, _time_limit as sql_time_limit, lock_down_duckdb
 from mlBridge.mlBridgePostmortemLib import (
+    VISITOR_SQL_KEY,
     PostmortemBase,
     attach_hand_expectations,
     cast_numeric_display_columns,
@@ -177,6 +178,7 @@ from mlBridge.mlBridgePostmortemLib import (
     localized_field,
     query_reads_own_table,
     report_language,
+    show_visitor_answer,
     sidebar_ai_auctions_link,
     when_connection_free,
 )
@@ -2937,6 +2939,8 @@ class FFBridgeApp(PostmortemBase):
         The shared one lists all ~6,800 columns before each of the ~40 queries of a report.
         The report's own queries (key sql_query_*) run once for a game, not again at every click.
         """
+        if key.startswith(VISITOR_SQL_KEY):
+            return show_visitor_answer(self.get_session_duckdb_connection(), query, key, height_rows)
         if show_sql_query and st.session_state.show_sql_query:
             st.text(f"SQL Query: {query}")
         if 'from "self"' not in query.lower():

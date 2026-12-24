@@ -78,6 +78,14 @@ class ReportTableTests(unittest.TestCase):
                 self.assertEqual(self._show(page.FFBridgeApp.ShowDataFrameTable, query), expected, query)
         self.assertEqual(expected[0], {"Board": []})
 
+    def test_a_long_answer_to_the_visitors_own_question_is_cut(self):
+        self._table()
+        long = "SELECT 'row ' || range AS t FROM self, range(80000)"      # 240,000 rows
+        answer, shown = self._show(page.FFBridgeApp.ShowDataFrameTable, long, page.VISITOR_SQL_KEY + "0")
+        self.assertEqual(len(answer["t"]), 100_000)
+        self.assertIn("first 100,000 rows", shown[-1][1])
+        self.assertEqual(len(self._show(page.FFBridgeApp.ShowDataFrameTable, long)[0]["t"]), 240_000)
+
     def test_the_columns_are_not_listed_for_every_query(self):
         self._table()
         self._show(page.FFBridgeApp.ShowDataFrameTable, QUERIES[1])
