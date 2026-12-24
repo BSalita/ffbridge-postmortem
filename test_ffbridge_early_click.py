@@ -214,6 +214,7 @@ class EarlyClickTests(unittest.TestCase):
         for name, choose in (
             ("box", lambda: self._act(self._open(), _choose(BROKEN))),
             ("box, early click", lambda: self._act(self._open(), _choose(BROKEN), BUILD)),
+            ("link", lambda: self._open(session_id=BROKEN)),
             ("link, early click", lambda: self._open(BUILD, session_id=BROKEN).run()),
         ):
             with self.subTest(name):
@@ -224,6 +225,16 @@ class EarlyClickTests(unittest.TestCase):
                     self.assertEqual((len(page.exception), len(page.main.text), self.asked.count(BROKEN)), (0, 0, 1))
                     page.run()
                 self._shows(self._act(page, _choose("102"), BUILD), "102")
+
+    def test_an_unknown_name(self):
+        """The page says so, and shows neither an exception nor the report of the player before."""
+        page = self._act(self._open(), _type("Nobody"))
+        for _ in range(2):
+            self.assertEqual([exception.value for exception in page.exception], [])
+            self.assertEqual(["'Nobody'" in error.value for error in page.error], [True, True])  # in the sidebar and beside it
+            self.assertEqual(len(page.main.text), 0)
+            page.run()
+        self._shows(self._act(page, _type("Two")), "204", "777")
 
     def test_a_game_without_a_report(self):
         self.without_report = ("102",)

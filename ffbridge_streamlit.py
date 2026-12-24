@@ -2369,7 +2369,7 @@ def player_search_input_on_change_with_query(query: str) -> None:
             st.session_state.deferred_start_report = False
             _clear_player_search_matches()
             st.session_state.pop("simultane_id", None)
-            st.session_state.pop("session_id", None)
+            st.session_state.session_id = None
             return
 
         if len(matches) == 1:
@@ -3286,7 +3286,7 @@ class FFBridgeApp(PostmortemBase):
             try:
                 # url_session_key[0] is the public id from the URL (license
                 # or Lancelot). Aliases were stashed in initialize_session_state.
-                failed = change_game_state(
+                failed = open_game(
                     url_session_key[0], url_session_key[1]
                 )
                 if failed:
