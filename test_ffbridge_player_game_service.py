@@ -502,6 +502,11 @@ class OneBadGameTests(unittest.TestCase):
         bad = found["games"][0]
         self.assertEqual((bad["player_name"], bad["club_code"], bad["group_id"], bad["team_id"]), ("INVENTED Ann", "5000001", "77", 1))
 
+    def test_an_answer_that_is_not_json_does_not_hide_the_others(self):
+        self.personal["102"] = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+        listed, unread = create.live_sessions_since_index(ANN, [])
+        self.assertEqual(([row["session_id"] for row in listed], unread), (["104", "103", "101"], ["game of 2026-12-02"]))
+
     def test_a_bad_game_does_not_hide_the_others_in_the_list_of_games(self):
         self._break_two_games()
         listed, unread = create.live_sessions_since_index(ANN, [])
@@ -534,6 +539,37 @@ class OneBadGameTests(unittest.TestCase):
             with self.assertRaises(requests.Timeout):
                 self._lookup()
         self.assertEqual(ranking.call_count, 1)
+
+
+class SilentClubTests(unittest.TestCase):
+    """The lists of games of clubs that don't answer."""
+
+    CLUBS = [{"group_id": str(number), "club_code": f"500000{number}", "club_name": f"Club {number}"} for number in (1, 2, 3)]
+
+    def _sessions(self, *silent):
+        def answer(path, params=None):
+            number = path.split("/")[2]
+            if number in silent:
+                raise silent_errors[number]
+            return [{"date": "2026-12-02T14:00:00+01:00", "session": {"id": 100 + int(number)}}]
+
+        silent_errors = {"1": requests.ReadTimeout("slow"), "2": requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)}
+        errors = []
+        with patch.object(create.mlBridgeFFLib, "lancelot_get", side_effect=answer) as asked:
+            try:
+                rows = games._club_sessions(self.CLUBS, errors)
+            finally:
+                self.asked = asked.call_count
+        return [row["session_id"] for row in rows], [row["club_code"] for row in errors]
+
+    def test_one_silent_club_does_not_hide_the_games_of_the_others(self):
+        self.assertEqual(self._sessions("1"), (["102", "103"], ["5000001"]))
+        self.assertEqual(self._sessions("2"), (["101", "103"], ["5000002"]))
+
+    def test_a_second_silent_club_ends_the_search(self):
+        with self.assertRaises(requests.RequestException):
+            self._sessions("1", "2")
+        self.assertEqual(self.asked, 2)
 
 
 class UnknownClubTests(unittest.TestCase):

@@ -327,6 +327,7 @@ def _club_sessions(
     errors: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     sessions: Dict[str, Dict[str, Any]] = {}
+    no_answer = 0
     for club in clubs:
         path = f"competitions/groups/{club['group_id']}/groupSessions"
         try:
@@ -334,14 +335,15 @@ def _club_sessions(
                 path,
                 params={"context[]": "result_status"},
             )
-        except requests.HTTPError as exc:
+        except requests.RequestException as exc:
             # Lancelot occasionally fails while expanding result_status for an
             # otherwise valid group. The unexpanded endpoint still provides
             # the session list; personal-ranking lookup filters unpublished
             # sessions later.
             if (_http_status(exc) or 0) < 500:
-                if errors is None:
-                    raise
+                no_answer += _http_status(exc) is None
+                if errors is None or no_answer > 1:
+                    raise  # a second club without an answer is not that club's fault, and every further one could wait as long
                 errors.append(
                     {
                         "error": "upstream_group_sessions_error",
@@ -719,7 +721,7 @@ def _lookup(
     games: List[Dict[str, Any]] = []
     club_errors: List[Dict[str, Any]] = []
     game_errors: List[Dict[str, Any]] = []
-    unknown: List[requests.HTTPError] = []
+    unknown: List[Exception] = []
     for candidate in _candidate_sessions(
         resolved,
         target_date=target_date,
@@ -732,7 +734,7 @@ def _lookup(
                 candidate["session_id"],
                 resolved.license_number,
             )
-        except requests.HTTPError as exc:
+        except (requests.HTTPError, ValueError) as exc:  # ValueError: the answer is not JSON
             if len(unknown) >= MAX_UNREADABLE_GAMES:
                 raise
             unknown.append(exc)
