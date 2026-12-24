@@ -272,13 +272,14 @@ class PageTests(unittest.TestCase):
     MARK = service.both_ways.LISTED
     GAME = {"session_id": "100", "date": "2026-08-28", "description": "2026-08-28 Club game", "group_id": "7", "team_id": "901", **MARK}
 
-    def _open(self, sessions: list, **params) -> AppTest:
+    def _open(self, sessions: list, *, listing: dict | None = None, latest: dict | None = None, **params) -> AppTest:
         ids = {"player_id": "10", "player_license_number": "555"}
-        refused = client.FfbridgeApiClientError(self.ANSWER["no_report"], status_code=409, answer=self.ANSWER)
+        answer = {**self.ANSWER, "meta": {**self.ANSWER["meta"], "session_id": params.get("session_id", "100")}}
+        refused = client.FfbridgeApiClientError(answer["no_report"], status_code=409, answer=answer)
         for name, given in (
             ("resolve_player", {"return_value": ids}),
-            ("list_source_sessions", {"return_value": {**ids, "sessions": sessions}}),
-            ("last_game", {"return_value": {**ids, "found": False, "game": None}}),
+            ("list_source_sessions", {"return_value": {**ids, "sessions": sessions, **(listing or {})}}),
+            ("last_game", latest or {"return_value": {**ids, "found": False, "game": None}}),
             ("generate_and_wait", {"side_effect": lambda player, session_id: {
                 "player_id": "10", "status": "cached", "sessions": [{"session_id": session_id, "status": "cached", **self.MARK}]}}),
             ("postmortem_dataframe", {"side_effect": refused}),
@@ -316,6 +317,20 @@ class PageTests(unittest.TestCase):
                     self.assertEqual(choice.options, [f"Latest, 2026-08-28 Club game {mark}", "99, 2026-08-20 Another game"])
                     self.assertEqual(choice.value, choice.options[0])
                     self.assertEqual(self.generate_and_wait.call_count, 1)
+
+    def test_the_page_says_that_a_newer_game_may_be_missing(self):
+        """Above the newest game and in the sidebar. An older game that was asked for is the right one."""
+        games = [self.GAME, {**self.GAME, "session_id": "99", "date": "2026-08-20"}]
+        partly = {"listing": {"incomplete": "FFBridge's games of club X could not be read just now."}}
+        no_answer = {"latest": {"side_effect": client.FfbridgeApiClientError("read timeout")}}
+        for language, notice in (("en", "so a newer game may be missing."), ("fr", "il manque peut-être une partie plus récente.")):
+            for cause in (partly, no_answer, {}):
+                for bookmark in ({}, {"session_id": "99"}):
+                    with self.subTest(language, cause=cause, bookmark=bookmark):
+                        page = self._open(games, lang=language, **cause, **bookmark)
+                        self._shown(page)
+                        self.assertEqual([notice in item.value for item in page.main.warning], [True] if cause and not bookmark else [])
+                        self.assertEqual([notice in item.value for item in page.sidebar.warning], [True] if cause else [])
 
     def test_a_player_whose_games_all_have_no_report(self):
         shown = self._shown(self._open([self.GAME], lang="en"))

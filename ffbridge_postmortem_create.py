@@ -998,8 +998,8 @@ def live_sessions_since_index(
     The index is rebuilt only with the Elo data, so a player's newer games are
     missing from it. This runs the latest-game scan (configured simultaneous
     series plus the clubs the player played at in the last 90 days) from the
-    index's newest game to today and keeps every game found, shaped like an
-    index entry. Cached per player for 10 minutes.
+    index's newest game to today and keeps every game found that isn't in the
+    index, shaped like an index entry. Cached per player for 10 minutes.
     """
     if not resolved.license_number:
         return [], []
@@ -1025,6 +1025,7 @@ def live_sessions_since_index(
         resolved=resolved,
         display_name=None,
         skip_unknown_clubs=True,
+        listed={str(row["session_id"]) for row in index_sessions},
     )
     unread = [f"games of club {row['club_name'] or row['club_code']}" for row in result["club_errors"]]
     listed = {str(game["session_id"]) for game in result["games"]}

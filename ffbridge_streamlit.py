@@ -1858,10 +1858,12 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
     try:
         live = pm_api.last_game(_service_player(player_id))
     except pm_api.FfbridgeApiClientError as e:
-        st.session_state.player_search_error = (
-            f"Could not determine the current latest game: {e}"
-        )
-        return False
+        if not game_urls:
+            st.session_state.player_search_error = (
+                f"Could not determine the current latest game: {e}"
+            )
+            return False
+        live = {"coverage_complete": False}  # the listed games can still be opened
     live_game = live.get("game")
     if live_game:
         live_session_id = int(live_game["session_id"])
@@ -1895,8 +1897,22 @@ def _populate_game_urls_for_player_lancelot(player_id: str) -> bool:
         for row in pm_create.sessions_newest_first(game_urls.values())
     }
     st.session_state.game_urls_d[player_id] = ordered
+    st.session_state.incomplete_games_d = {
+        **(st.session_state.get("incomplete_games_d") or {}),
+        player_id: bool(listed.get("incomplete")) or live.get("coverage_complete") is False,
+    }
     st.session_state.person_organization_id = None
     return len(ordered) > 0
+
+
+def _newer_game_notice() -> Optional[str]:
+    """What to say when FFBridge could not be read completely for the player's list of games."""
+    if not (st.session_state.get("incomplete_games_d") or {}).get(str(st.session_state.get("player_id"))):
+        return None
+    return chrome_text(
+        "newer_game_missing",
+        "FFBridge's results could not be read completely just now, so a newer game may be missing.",
+    )
 
 
 def populate_game_urls_for_player(player_id: str) -> bool:
@@ -3268,6 +3284,8 @@ class FFBridgeApp(PostmortemBase):
                     unsafe_allow_html=True,
                 )
                 try:
+                    if (_notice := _newer_game_notice()) and _sid_str == str(_latest_session_id(_player_game_urls())):
+                        st.warning(_notice)
                     if _no_report:
                         _render_no_report(_no_report)
                     else:
@@ -3467,6 +3485,8 @@ class FFBridgeApp(PostmortemBase):
             st.sidebar.caption(
                 chrome_text("games_found", "Games found: {count}").format(count=len(games))
             )
+            if notice := _newer_game_notice():
+                st.sidebar.warning(notice)
 
         results_url = _ensure_game_results_url()
         for label, url in _sidebar_result_links(results_url, st.session_state.get("route_url")):

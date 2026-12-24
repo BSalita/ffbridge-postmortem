@@ -1,5 +1,5 @@
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import Mock, patch
 
 import requests
@@ -573,6 +573,67 @@ class OneBadGameTests(unittest.TestCase):
             with self.assertRaises(requests.Timeout):
                 self._lookup()
         self.assertEqual(ranking.call_count, 1)
+
+
+class RepeatedQuestionTests(unittest.TestCase):
+    """Ann played in game 104, today, and not in the three others."""
+
+    def setUp(self):
+        ann = _pair(1, 55.5, 1, (500, "Ann", "INVENTED"), (501, "Ben", "INVENTED"))
+        self.answers = {"104": ann}
+        days = {"104": 0, "103": 1, "102": 2, "101": 20}
+        candidates = [
+            {"session_id": number, "date": (date.today() - timedelta(days=back)).isoformat(), "session_label": "Tournoi"}
+            for number, back in days.items()
+        ]
+
+        def personal(session_id, _license):
+            answer = self.answers.get(session_id)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.personal = Mock(side_effect=personal)
+        create._live_since_index_cache.clear()
+        self.addCleanup(create._live_since_index_cache.clear)
+        for patcher in (
+            patch.dict(games._absent, clear=True),
+            patch.object(games, "_candidate_sessions", return_value=candidates),
+            patch.object(games, "_personal_ranking", self.personal),
+            patch.object(games, "_session_club_context", return_value={}),
+            patch.object(create.mlBridgeFFLib, "get_session_ranking", return_value=[ann]),
+            patch.object(create, "ensure_lancelot_auth", return_value=create.LancelotAuth("t", "1", "9999999")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _asked(self, question) -> list[str]:
+        self.personal.reset_mock()
+        question()
+        return [call.args[0] for call in self.personal.call_args_list]
+
+    def _all_games(self, player=ANN):
+        return games._lookup(player.license_number, target_date=None, clubs=None, first_only=False, resolved=player)
+
+    def test_ffbridge_is_asked_once_about_an_older_game(self):
+        """Today's and yesterday's games can still be published at any time."""
+        self.assertEqual(self._asked(self._all_games), ["104", "103", "102", "101"])
+        self.assertEqual(self._asked(self._all_games), ["104", "103"])
+        self.assertEqual([game["session_id"] for game in self._all_games()["games"]], ["104"])
+        ben = create.ResolvedPlayer("501", "9000002", "9000002", "701")
+        del self.answers["104"]
+        self.assertEqual(self._asked(lambda: self._all_games(ben)), ["104", "103", "102", "101"])
+        later = games.time.monotonic() + 601
+        with patch.object(games.time, "monotonic", return_value=later):
+            self.assertEqual(self._asked(self._all_games), ["104", "103", "102", "101"])
+
+    def test_the_list_does_not_ask_about_the_games_that_it_has(self):
+        self.answers["101"] = _http_error(500)
+        index = [{"session_id": number, "date": "2026-12-01"} for number in ("104", "102")]
+        found = []
+        self.assertEqual(self._asked(lambda: found.append(create.live_sessions_since_index(ANN, index))), ["103", "101"])
+        listed, unread = found[0]
+        self.assertEqual((listed, len(unread)), ([], 1))
 
 
 class SilentClubTests(unittest.TestCase):

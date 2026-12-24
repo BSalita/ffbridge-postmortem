@@ -6,9 +6,9 @@ import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Container, Dict, Iterable, List, Optional
 
 import requests
 
@@ -27,6 +27,12 @@ _GROUP_URL_RE = re.compile(r"/groups/(\d+)")
 # A game that FFBridge answers with an error is skipped and named in game_errors. More of
 # them mean that FFBridge has a problem, not the games.
 MAX_UNREADABLE_GAMES = 5
+
+# (session, license) of players who did not play in a game, until when. The page asks for a
+# player's games and then for the latest one: FFBridge gets the same question only once.
+_ABSENT_TTL_S = 600
+_absent: Dict[tuple[str, str], float] = {}
+_absent_lock = threading.Lock()
 
 _MOMENTS = {
     "A": "Après-midi",
@@ -492,6 +498,21 @@ def _personal_ranking(session_id: str, license_number: str) -> Optional[Dict[str
         raise
 
 
+def _was_absent(candidate: Dict[str, Any], license_number: str) -> bool:
+    with _absent_lock:
+        return _absent.get((candidate["session_id"], license_number), 0.0) > time.monotonic()
+
+
+def _remember_absent(candidate: Dict[str, Any], license_number: str) -> None:
+    """Not for today's and yesterday's games: FFBridge may be publishing them just now."""
+    if candidate["date"] >= (date.today() - timedelta(days=1)).isoformat():
+        return
+    with _absent_lock:
+        if len(_absent) >= 50_000:
+            _absent.clear()
+        _absent[(candidate["session_id"], license_number)] = time.monotonic() + _ABSENT_TTL_S
+
+
 def _pair(row: Dict[str, Any]) -> places.Pair:
     """A row of FFBridge's ranking as ffbridge_places reads it."""
     score = row.get("sessionScore")
@@ -708,6 +729,7 @@ def _lookup(
     resolved: Optional[create.ResolvedPlayer] = None,
     display_name: Optional[str] = None,
     skip_unknown_clubs: bool = False,
+    listed: Container[str] = (),
 ) -> Dict[str, Any]:
     """The player's games, newest first; only the newest with ``first_only``.
 
@@ -716,6 +738,7 @@ def _lookup(
     ``game_errors`` names it in both cases, and ``coverage_complete`` is False.
     A club that can't be found is an error, as the caller named it; with
     ``skip_unknown_clubs`` it is left out and named in ``club_errors``.
+    FFBridge isn't asked about the sessions in ``listed``, which the caller has already.
     """
     query = str(player or "").strip()
     if not query:
@@ -738,6 +761,8 @@ def _lookup(
         club_errors=club_errors,
         skip_unknown_clubs=skip_unknown_clubs,
     ):
+        if candidate["session_id"] in listed or _was_absent(candidate, resolved.license_number):
+            continue
         try:
             ranking = _personal_ranking(
                 candidate["session_id"],
@@ -750,6 +775,7 @@ def _lookup(
             game_errors.append(_game_error(candidate, "upstream_ranking_error", exc))
             continue
         if not ranking:
+            _remember_absent(candidate, resolved.license_number)
             continue
         try:
             games.append(_game(candidate, ranking, resolved))
@@ -760,7 +786,7 @@ def _lookup(
             games.append(_game_without_details(candidate, ranking, resolved, display_name))
         if first_only:
             break
-    if unknown and not games:
+    if unknown and not games and not listed:
         raise unknown[0]
     return {
         "player_query": query,

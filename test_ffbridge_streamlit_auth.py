@@ -171,6 +171,16 @@ class StreamlitLancelotRoutingTests(unittest.TestCase):
         self.assertEqual(list(games), [300753, 282839])
         self.assertEqual(app._latest_session_id(games), 300753)
 
+    def test_without_any_game_the_failed_search_is_an_error(self):
+        state = SessionState(game_urls_d={})
+        with (
+            patch.object(app.st, "session_state", state),
+            patch.object(app.pm_api, "list_source_sessions", return_value={"player_id": "246273", "sessions": []}),
+            patch.object(app.pm_api, "last_game", side_effect=app.pm_api.FfbridgeApiClientError("read timeout")),
+        ):
+            self.assertFalse(app._populate_game_urls_for_player_lancelot("9500754"))
+        self.assertIn("read timeout", state["player_search_error"])
+
     def test_generation_error_is_saved_for_the_next_rerun(self):
         state = SessionState(
             game_urls_d={"9500754": {300749: {}}},
