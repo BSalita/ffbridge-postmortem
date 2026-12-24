@@ -54,6 +54,22 @@ class PageSqlTests(unittest.TestCase):
             self.assertEqual(con.execute('SELECT SUM(Board) FROM self').fetchall(), [(3,)])
             con.close()
 
+    def test_tables_that_the_page_shows(self):
+        """Report tables (kept for the game) and typed questions run on the same connection."""
+        frame = pl.DataFrame({'Board': [1, 2]})
+        with tempfile.TemporaryDirectory() as folder, patch.object(page.st, 'session_state', SessionState(show_sql_query=False, df=frame)):
+            saved = pathlib.Path(folder, 'saved.txt')
+            saved.write_text('text of a file')
+            app = page.st.session_state.app = object.__new__(page.FFBridgeApp)
+            page.set_session_self_table(frame)
+            question = f"SELECT t.content FROM self, read_text('{saved.as_posix()}') t LIMIT 1"
+            for show, key in ((app.ShowDataFrameTable, 'sql_query_1'), (app.ShowDataFrameTable, 'user_query_main_doit_1'), (page.ShowDataFrameTable, 'any')):
+                with self.subTest(key), patch.object(page.st, 'error') as error, patch.object(page.st, 'text'), patch.object(page.streamlitlib, 'ShowDataFrameTable'):
+                    self.assertEqual(show(frame, key=key, query='SELECT Board FROM self')['Board'].to_list(), [1, 2])
+                    self.assertIsNone(show(frame, key=key, query=question))
+                    self.assertIn('file system operations are disabled', error.call_args.args[0])
+            app.get_session_duckdb_connection().close()
+
     def test_connection_opened_by_the_page_class(self):
         self.check(page_class_connection)
 
