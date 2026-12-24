@@ -411,5 +411,123 @@ class PlayerGameSummaryTests(unittest.TestCase):
         self.assertEqual(result["club_errors"][0]["group_id"], "14025")
 
 
+ANN = create.ResolvedPlayer("500", "9000001", "9000001", "700")
+
+
+def _person(number: int, first: str, last: str) -> dict:
+    return {"id": number, "ffbId": 9000000 + number - 499, "migrationId": number + 200, "firstName": first, "lastName": last}
+
+
+def _pair(team_id: int, score: float, rank: int, *names: tuple, club: int | None = None) -> dict:
+    """A row of a ranking; a game of one club has no simultaneousId."""
+    players = names or ((team_id * 10, "Zoe", "INVENTED"), (team_id * 10 + 1, "Yan", "INVENTED"))
+    return {
+        "sessionScore": score, "simultaneousId": club, "rank": rank, "theoreticalRank": 7, "orientation": "NS",
+        "section": "A", "tableNumber": 3,
+        "team": {"id": team_id, "orientation": "NS", **{f"player{i}": _person(*name) for i, name in enumerate(players, 1)}},
+    }
+
+
+class OneBadGameTests(unittest.TestCase):
+    """Ann's club held games 101 to 104. FFBridge names no club in the rows of such a game."""
+
+    def setUp(self):
+        self.ann = _pair(1, 55.5, 2, (500, "Ann", "INVENTED"), (501, "Ben", "INVENTED"))
+        self.rows = {number: [_pair(2, 60.0, 1), self.ann, _pair(3, 40.0, 3)] for number in ("101", "102", "103", "104")}
+        self.personal = dict.fromkeys(self.rows, self.ann)
+        candidates = [
+            {
+                "session_id": number, "date": f"2026-12-{number[1:]}", "session_label": "Tournoi", "competition_label": "Club",
+                "club_code": "5000001", "club_name": "Club Invented", "group_id": "77", "scope": "specified_club",
+            }
+            for number in sorted(self.rows, reverse=True)
+        ]
+
+        def personal(session_id, _license):
+            answer = self.personal[session_id]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        create._live_since_index_cache.clear()
+        self.addCleanup(create._live_since_index_cache.clear)
+        for patcher in (
+            patch.object(games, "_candidate_sessions", side_effect=lambda *_, **__: candidates),
+            patch.object(games, "_personal_ranking", side_effect=personal),
+            patch.object(games, "_session_club_context", return_value={}),
+            patch.object(create.mlBridgeFFLib, "get_session_ranking", side_effect=lambda number: self.rows[str(number)]),
+            patch.object(create, "ensure_lancelot_auth", return_value=create.LancelotAuth("t", "1", "9999999")),
+            patch.object(create, "resolve_player_query", return_value=(ANN, "INVENTED Ann")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _lookup(self):
+        return games._lookup("9000001", target_date=None, clubs=["5000001"], first_only=False, resolved=ANN)
+
+    def test_a_game_of_one_club_has_a_place(self):
+        game = self._lookup()["games"][0]
+        self.assertEqual((game["local_rank"], game["team_count"], game["club_code"]), (2, 3, "5000001"))
+        self.assertIn("3 équipes · INVENTED Ann finished 2nd of 3 (G. 2, TH. 7) · Série A, table 3", game["summary"])
+
+    def test_the_club_of_a_national_game_is_the_pair_s_own(self):
+        """Also when the player's own answer doesn't name it."""
+        self.rows["104"] = [
+            _pair(2, 60.0, 1, club=5000002), {**self.ann, "simultaneousId": 5000001}, _pair(3, 40.0, 3, club=5000001),
+        ]
+        game = self._lookup()["games"][0]
+        self.assertEqual((game["local_rank"], game["team_count"], game["club_code"]), (1, 2, "5000001"))
+
+    def test_what_is_not_known_is_left_out(self):
+        self.rows["104"] = []
+        self.personal["104"] = {"simultaneousId": None, "team": self.ann["team"], "orientation": "NS"}
+        game = self._lookup()["games"][0]
+        self.assertIsNone(game["local_rank"])
+        self.assertTrue(game["summary"].endswith(" · INVENTED Ann North, INVENTED Ben South"), game["summary"])
+        for word in ("None", "finished", "équipes", "Série", "%"):
+            self.assertNotIn(word, game["summary"])
+
+    def _break_two_games(self):
+        """The newest game has no rows that can be read; FFBridge answers 102 with an error."""
+        self.rows["104"] = [{"team": "?"}]
+        self.personal["102"] = _http_error(500)
+
+    def test_a_bad_game_does_not_hide_the_others(self):
+        self._break_two_games()
+        found = self._lookup()
+        self.assertEqual([game["session_id"] for game in found["games"]], ["104", "103", "101"])
+        self.assertEqual([game["local_rank"] for game in found["games"]], [None, 2, 2])
+        self.assertEqual([(row["session_id"], row["error"]) for row in found["game_errors"]], [("104", "game_details_error"), ("102", "upstream_ranking_error")])
+        self.assertFalse(found["coverage_complete"])
+        bad = found["games"][0]
+        self.assertEqual((bad["player_name"], bad["club_code"], bad["group_id"], bad["team_id"]), ("INVENTED Ann", "5000001", "77", 1))
+
+    def test_a_bad_game_does_not_hide_the_others_in_the_list_of_games(self):
+        self._break_two_games()
+        listed = create.live_sessions_since_index(ANN, [])
+        self.assertEqual([row["session_id"] for row in listed], ["104", "103", "101"])
+        self.assertEqual({row["club"] for row in listed}, {"Club Invented"})
+
+    def test_the_latest_game_and_today_s_games(self):
+        self._break_two_games()
+        latest = games.last_game("9000001", ["5000001"])
+        self.assertEqual((latest["game"]["session_id"], latest["coverage_complete"]), ("104", False))
+        self.personal["104"] = _http_error(500)
+        latest = games.last_game("9000001", ["5000001"])
+        self.assertEqual((latest["game"]["session_id"], latest["coverage_complete"]), ("103", False))
+        self.assertEqual([row["session_id"] for row in latest["game_errors"]], ["104"])
+        today = games.played_today("9000001", ["5000001"])
+        self.assertTrue(today["played"])
+        self.assertEqual([game["session_id"] for game in today["games"]], ["103", "101"])
+
+    def test_errors_for_every_game_are_an_error(self):
+        self.personal = dict.fromkeys(self.rows, _http_error(500))
+        with self.assertRaises(requests.HTTPError):
+            self._lookup()
+        self.personal = {**dict.fromkeys(self.rows, self.ann), "102": requests.ConnectionError("no connection")}
+        with self.assertRaises(requests.ConnectionError):
+            self._lookup()
+
+
 if __name__ == "__main__":
     unittest.main()

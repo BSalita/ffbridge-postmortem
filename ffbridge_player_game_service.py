@@ -23,6 +23,10 @@ _simultaneous_page_cache_lock = threading.Lock()
 _CLUB_CATALOG_LOCK = threading.Lock()
 _CLUB_CATALOG: Optional[List[Dict[str, Any]]] = None
 _GROUP_URL_RE = re.compile(r"/groups/(\d+)")
+# A game that FFBridge answers with an error is skipped and named in game_errors. More of
+# them mean that FFBridge has a problem, not the games.
+MAX_UNREADABLE_GAMES = 5
+
 _MOMENTS = {
     "A": "Après-midi",
     "M": "Matin",
@@ -529,15 +533,21 @@ def _game(
     resolved: create.ResolvedPlayer,
 ) -> Dict[str, Any]:
     all_rows = create.mlBridgeFFLib.get_session_ranking(int(candidate["session_id"]))
-    club_code = str(ranking.get("simultaneousId") or candidate.get("club_code") or "")
+    team = ranking.get("team") or {}
+    own_row = next(
+        (row for row in all_rows if str((row.get("team") or {}).get("id")) == str(team.get("id"))),
+        ranking,
+    )
+    # A national game names the club of each pair. A game of one club names none, in any row.
+    simultaneous_id = str(own_row.get("simultaneousId") or "")
+    local_rows = [
+        row for row in all_rows if str(row.get("simultaneousId") or "") == simultaneous_id
+    ]
+    club_code = simultaneous_id or str(candidate.get("club_code") or "")
     candidate = {
         **candidate,
         **_session_club_context(candidate["session_id"], club_code),
     }
-    local_rows = [
-        row for row in all_rows if str(row.get("simultaneousId") or "") == club_code
-    ]
-    team = ranking.get("team") or {}
     players = [_lineup_person(team.get(f"player{number}")) for number in (1, 2)]
     target_index = next(
         (index for index, person in enumerate(players) if _player_matches(person, resolved)),
@@ -600,19 +610,23 @@ def _game(
     return game
 
 
+def _named(*parts: tuple[str, Any]) -> str:
+    """For example 'G. 16, TH. 90'; a part without a value is left out."""
+    return ", ".join(f"{name} {value}" for name, value in parts if value is not None)
+
+
 def format_game_summary(game: Dict[str, Any]) -> str:
+    """The game in one line. What FFBridge doesn't tell (yet) is left out."""
     day, month, year = game["date"].split("-")[::-1]
-    teams = f"{game['team_count']} équipes"
-    finish = (
-        f"{game['player_name']} finished {_ordinal(game['local_rank'])} "
-        f"of {game['team_count']}"
-    )
-    ranks = (
-        f"(G. {game['general_rank']}, TH. {game['theoretical_rank']})"
-    )
-    section_table = (
-        f"Série {game['section']}, table {game['table_number']}"
-    )
+    teams = f"{game['team_count']} équipes" if game["team_count"] else None
+    finish = game["player_name"]
+    if game["local_rank"] is not None:
+        finish += f" finished {_ordinal(game['local_rank'])} of {game['team_count']}"
+    ranks = _named(("G.", game["general_rank"]), ("TH.", game["theoretical_rank"]))
+    if ranks:
+        finish += f" ({ranks})"
+    section_table = _named(("Série", game["section"]), ("table", game["table_number"]))
+    score, unit = (game["percentage"], "%") if game["imps"] is None else (game["imps"], "IMP")
     partnership = (
         f"{game['player_name']} {game['player_seat']}, "
         f"{game['partner_name']} {game['partner_seat']}"
@@ -622,14 +636,40 @@ def format_game_summary(game: Dict[str, Any]) -> str:
         f"{day}/{month}/{year}",
         game.get("moment"),
         teams,
-        f"{finish} {ranks}",
+        finish,
         section_table,
         partnership,
-        f"{_percentage(game['percentage'])} %" if game["imps"] is None else f"{_percentage(game['imps'])} IMP",
+        f"{_percentage(score)} {unit}" if score is not None else None,
     ]
     return " — ".join(str(part) for part in parts[:2]) + " — " + " · ".join(
         str(part) for part in parts[2:] if part
     )
+
+
+def _game_without_details(
+    candidate: Dict[str, Any],
+    ranking: Dict[str, Any],
+    resolved: create.ResolvedPlayer,
+    display_name: Optional[str],
+) -> Dict[str, Any]:
+    """The entry of a game that the player played but whose details can't be read."""
+    team = ranking.get("team") or {}
+    players = [_lineup_person(team.get(f"player{number}")) for number in (1, 2)]
+    name = next((_person_name(person) for person in players if _player_matches(person, resolved)), None)
+    return _game_from_index_row(
+        {**candidate, "team_id": team.get("id")},
+        name or display_name or str(resolved.requested_id),
+    )
+
+
+def _game_error(candidate: Dict[str, Any], error: str, exc: Exception) -> Dict[str, Any]:
+    create._log(f"FFBridge session {candidate['session_id']}: {error}: {exc!r}")
+    return {
+        "error": error,
+        "session_id": candidate["session_id"],
+        "date": candidate["date"],
+        "detail": str(exc),
+    }
 
 
 def _lookup(
@@ -641,6 +681,12 @@ def _lookup(
     resolved: Optional[create.ResolvedPlayer] = None,
     display_name: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """The player's games, newest first; only the newest with ``first_only``.
+
+    One game that can't be read never hides the others: it is listed without its
+    details, or left out if FFBridge can't even tell whether the player played it.
+    ``game_errors`` names it in both cases, and ``coverage_complete`` is False.
+    """
     query = str(player or "").strip()
     if not query:
         raise ValueError("player is required; provide a player name or number")
@@ -653,21 +699,36 @@ def _lookup(
         raise ValueError(f"Could not determine a license number for {query!r}")
     games: List[Dict[str, Any]] = []
     club_errors: List[Dict[str, Any]] = []
+    game_errors: List[Dict[str, Any]] = []
+    unknown: List[requests.HTTPError] = []
     for candidate in _candidate_sessions(
         resolved,
         target_date=target_date,
         clubs=clubs,
         club_errors=club_errors,
     ):
-        ranking = _personal_ranking(
-            candidate["session_id"],
-            resolved.license_number,
-        )
+        try:
+            ranking = _personal_ranking(
+                candidate["session_id"],
+                resolved.license_number,
+            )
+        except requests.HTTPError as exc:
+            if len(unknown) >= MAX_UNREADABLE_GAMES:
+                raise
+            unknown.append(exc)
+            game_errors.append(_game_error(candidate, "upstream_ranking_error", exc))
+            continue
         if not ranking:
             continue
-        games.append(_game(candidate, ranking, resolved))
+        try:
+            games.append(_game(candidate, ranking, resolved))
+        except Exception as exc:
+            game_errors.append(_game_error(candidate, "game_details_error", exc))
+            games.append(_game_without_details(candidate, ranking, resolved, display_name))
         if first_only:
             break
+    if unknown and not games:
+        raise unknown[0]
     return {
         "player_query": query,
         "player_id": resolved.lancelot_id,
@@ -682,9 +743,10 @@ def _lookup(
             if clubs
             else "configured simultaneous series"
         ),
-        "coverage_complete": not club_errors,
+        "coverage_complete": not club_errors and not game_errors,
         "clubs": clubs or [],
         "club_errors": club_errors,
+        "game_errors": game_errors,
     }
 
 
@@ -699,7 +761,7 @@ def _game_from_index_row(row: Dict[str, Any], display_name: str) -> Dict[str, An
         "competition": competition,
         "date": day,
         "moment": None,
-        "club_code": row.get("organization_id") or row.get("club_id"),
+        "club_code": row.get("organization_id") or row.get("club_id") or row.get("club_code"),
         "club_name": club,
         "team_count": None,
         "local_rank": None,
@@ -714,7 +776,7 @@ def _game_from_index_row(row: Dict[str, Any], display_name: str) -> Dict[str, An
         "partner_seat": None,
         "percentage": None,
         "imps": None,
-        "scope": "simultaneous_index",
+        "scope": row.get("scope") or "simultaneous_index",
         "results_url": None,
     }
     game["summary"] = " — ".join(part for part in (competition, day, club) if part)
@@ -751,6 +813,7 @@ def last_game(player: str, clubs: Optional[List[str]] = None) -> Dict[str, Any]:
                     "coverage_complete": True,
                     "clubs": [],
                     "club_errors": [],
+                    "game_errors": [],
                 }
             return _lookup(
                 query,
