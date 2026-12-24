@@ -147,8 +147,10 @@ class PlayerNumberTests(unittest.TestCase):
 
         with patch.object(app.pm_api, "resolve_player", side_effect=resolve):
             self.assertEqual(app.search_members("500")["person_id"].to_list(), ["600"])
-            # A license, and the Lancelot id of an older link.
-            for number, asked in (("500", "license:500"), ("600", "lancelot:600")):
+            # A license, the Lancelot id of an older link, and both with their kind.
+            for number, asked in (
+                ("500", "license:500"), ("600", "lancelot:600"), ("license:500", "license:500"), ("lancelot:600", "lancelot:600"),
+            ):
                 state = State(player_id=number)
                 with patch.object(app.st, "session_state", state):
                     app.resolve_url_player_id_param(number)

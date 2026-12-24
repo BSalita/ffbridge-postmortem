@@ -798,7 +798,10 @@ def _service_player(player_id: Any) -> str:
     """How to name the page's player to the service, which refuses a number of two people.
 
     The page's ``player_id`` is a license, or the Lancelot id of a player without one.
+    An address or a search may also hold a number with its kind (``lancelot:246273``).
     """
+    if ":" in str(player_id):
+        return str(player_id)
     is_lancelot_id = str(player_id) == str(st.session_state.get("lancelot_player_id"))
     return f"{'lancelot' if is_lancelot_id else 'license'}:{player_id}"
 
@@ -1702,6 +1705,12 @@ def resolve_url_player_id_param(value: str) -> str:
     Returns ``value`` unchanged after stashing aliases.
     """
     v = (value or "").strip()
+    if re.fullmatch(r"(lancelot|license|classic):\d+", v):
+        try:
+            _remember_resolved_player_ids(pm_api.resolve_player(v))
+        except Exception as e:
+            print(f"resolve_url_player_id_param({v!r}): {e}")
+        return v
     if not v or not v.isdigit():
         return value  # non-numeric -- definitely not a license number
 
