@@ -1038,6 +1038,33 @@ class PublishedActualTests(unittest.TestCase):
         self.assertEqual(second["Global_Scratch_Rank"], 54)
         self.assertIn("LE CLERRE", second["Pair"])
 
+    def test_a_handicap_figure_after_the_hundredth_pair(self):
+        """In some sessions only a few pairs have a bonus: the Elo results give a handicap percentage for them alone."""
+        official = pl.DataFrame(
+            {
+                "Left_Id": [str(2 * pair + 1) for pair in range(150)],
+                "Right_Id": [str(2 * pair + 2) for pair in range(150)],
+                "Global_Scratch_Pct": [70 - pair / 10 for pair in range(150)],
+                "Global_Scratch_Rank": range(1, 151),
+                "Handicap_Pct": [70 - pair / 10 for pair in range(150)],
+                "Handicap_Global_Rank": range(1, 151),
+            }
+        )
+        published = pl.DataFrame(
+            {
+                "player1_lancelot_id": official["Left_Id"],
+                "player2_lancelot_id": official["Right_Id"],
+                "National_Scratch_Pct": official["Global_Scratch_Pct"],
+                "National_Scratch_Rank": official["Global_Scratch_Rank"],
+                "National_Handicap_Pct": [None] * 149 + [56.5],
+                "National_Handicap_Rank": [None] * 149 + [140],
+            }
+        )
+        with patch.object(predictions, "_published_session_actuals", return_value=published):
+            overlaid = predictions._overlay_published_actuals(official, "304731")
+        self.assertEqual(overlaid["Handicap_Pct"].drop_nulls().to_list(), [56.5])
+        self.assertEqual(overlaid["Handicap_Global_Rank"][-1], 140)
+
     def test_missing_elo_session_keeps_the_lancelot_score(self):
         ranking = pl.DataFrame(
             {

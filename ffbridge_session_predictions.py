@@ -1191,7 +1191,7 @@ def _overlay_published_actuals(official: pl.DataFrame, session_id: Any) -> pl.Da
                 raw["Handicap_Pct"] = hit["Handicap_Pct"]
                 raw["Handicap_Global_Rank"] = hit["Handicap_Global_Rank"]
         rows.append(raw)
-    return pl.DataFrame(rows)
+    return pl.DataFrame(rows, schema=official.schema)
 
 
 def archive_club_code(frame: pl.DataFrame, session_id: Any) -> Optional[str]:
