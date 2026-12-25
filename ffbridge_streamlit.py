@@ -2411,13 +2411,14 @@ def player_search_input_on_change() -> None:
     the next run can finish it when a click ends this one.
     """
     input_value = (st.session_state.get("player_search_input") or "").strip()
+    if input_value:
+        st.session_state.process_go_button_input = input_value
+        st.session_state.typed_in_this_run = True
+    else:
+        st.session_state.pop("process_go_button_input", None)
     st.session_state.player_search_value = input_value
     if not input_value or input_value.isdigit():
         _clear_player_search_matches()
-    if input_value:
-        st.session_state.process_go_button_input = input_value
-    else:
-        st.session_state.pop("process_go_button_input", None)
 
 
 
@@ -2671,9 +2672,15 @@ def club_session_id_on_change() -> None:
     selection = st.session_state.get("club_session_ids_selectbox")
     if selection is None:
         return  # the box of the previous player, which the browser shows until the next one is drawn
+    session_id = _session_id_from_game_option(selection)
     st.session_state.entry_forecast_gsid = None
+    if st.session_state.get("typed_in_this_run"):
+        # Chosen and typed during one wait of the page: which came first is unknown. The typed player counts;
+        # create_sidebar opens this game when the text leads to nobody.
+        st.session_state.game_to_open = (st.session_state.player_id, session_id)
+        return
     st.session_state.pop("process_go_button_input", None)  # typed before
-    open_game(st.session_state.player_id, _session_id_from_game_option(selection))
+    open_game(st.session_state.player_id, session_id)
 
 
 ASSISTANT_LOGO_URL = 'https://github.com/BSalita/ffbridge-postmortem/blob/master/assets/logo_assistant.gif?raw=true' # must have raw=true for github url.
@@ -2969,6 +2976,7 @@ def app_info() -> None:
 
 def main() -> None:
     """Main application entry point"""
+    st.session_state.typed_in_this_run = False  # the callbacks of this run are done: a game chosen from now on comes after the text
     st.set_page_config(page_icon=ASSISTANT_LOGO_URL, layout="wide", initial_sidebar_state="expanded")
     if 'app' not in st.session_state:
         st.session_state.app = FFBridgeApp()

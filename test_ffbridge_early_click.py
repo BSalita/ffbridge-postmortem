@@ -7,6 +7,7 @@ import polars as pl
 import streamlit as st
 from streamlit.runtime.scriptrunner_utils.exceptions import StopException
 from streamlit.testing.v1 import AppTest
+from streamlit.testing.v1.element_tree import ElementTree
 
 import ffbridge_postmortem_api_client as client
 import ffbridge_postmortem_create as create
@@ -203,6 +204,27 @@ class EarlyClickTests(unittest.TestCase):
         ):
             with self.subTest(shown, question=question):
                 self._shows(self._act(self._open(), first, question, second), *shown)
+
+    def test_a_game_and_a_text_during_one_wait(self):
+        """Streamlit hands over both at once, and which came first is unknown. The typed player counts; a text that leads to nobody does not lose the game."""
+        text_first = ElementTree.get_widget_states
+
+        def game_first(tree):  # the callbacks run in the order in which the browser sends the widgets
+            states = text_first(tree)
+            widgets = list(states.widgets)
+            del states.widgets[:]
+            states.widgets.extend(reversed(widgets))
+            return states
+
+        for typed, shown in (("777", ("204", "777")), ("Two", ("204", "777")), ("Jo", ("102",)), ("999", ("102",))):
+            for order in (text_first, game_first):
+                with self.subTest(typed, order=order.__name__), patch.object(ElementTree, "get_widget_states", order):
+                    page = self._act(self._open(), lambda page: (_choose("102")(page), _type(typed)(page)))
+                    if typed == "999":
+                        self.assertIn("Error looking up license 999", page.error[0].value)
+                        page.run()
+                    self._shows(page, *shown)
+                    self._shows(self._act(page, _choose("205" if shown[-1] == "777" else "103")), *(("205", "777") if shown[-1] == "777" else ("103",)))
 
     def test_a_question_goes_to_the_chosen_game(self):
         page = self._act(self._open(), _show_sql)
