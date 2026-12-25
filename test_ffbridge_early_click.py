@@ -1,8 +1,10 @@
 """A click ends the run that is loading a game. The next run opens the game that was chosen, not the one before."""
+import itertools
 import pathlib
 import unittest
 from unittest.mock import patch
 
+import duckdb
 import polars as pl
 import streamlit as st
 from streamlit.runtime.scriptrunner_utils.exceptions import StopException
@@ -12,6 +14,8 @@ from streamlit.testing.v1.element_tree import ElementTree
 import ffbridge_postmortem_api_client as client
 import ffbridge_postmortem_create as create
 import ffbridge_postmortem_service as service
+import ffbridge_session_predictions as predictions
+import ffbridge_streamlit
 import test_ffbridge_archive_keeps_clubs as clubs
 
 # License: Lancelot id, name, games (newest first). A game has as many boards as its last digit says.
@@ -293,6 +297,56 @@ class EarlyClickTests(unittest.TestCase):
                 page = self._act(self._open(), lambda page: page.sidebar.button(key=report).click(), work)
                 self._shows(page, "103", report=report)
                 self.assertEqual(self.asked.count(work), 2)  # the run that the click ended, and the next one
+
+
+class _ClickedState:
+    """st.session_state, with a click at its n-th use: Streamlit ends a run wherever the run uses it."""
+
+    def __init__(self, values: dict, clicked_at: int):
+        self.__dict__.update(values=values, uses=itertools.count(1), clicked_at=clicked_at)
+
+    def _use(self) -> dict:
+        if next(self.uses) == self.clicked_at:
+            raise StopException()
+        return self.values
+
+    def __contains__(self, name) -> bool:
+        return name in self._use()
+
+    def get(self, name, default=None):
+        return self._use().get(name, default)
+
+    def __getattr__(self, name):
+        return self._use()[name]
+
+    def __setattr__(self, name, value) -> None:
+        self._use()[name] = value
+
+
+class PredictedTableTests(unittest.TestCase):
+    def test_a_click_while_the_predicted_table_is_put_in_place(self):
+        """The next report needs a table, and the predictions in it if the marks say that they are there."""
+        boards = pl.DataFrame({"Board": [1, 2]})
+        answer = (boards.with_columns(Pct_NS_Pred=0.5), {"predictions_available": True})
+        for clicked_at in itertools.count(1):
+            with duckdb.connect() as con, patch.object(predictions, "cached_session_predictions", return_value=answer):
+                con.register("boards", boards)
+                con.execute("CREATE TABLE self AS SELECT * FROM boards")
+                values = {"con": con, "df": boards, "session_id": 103}
+                finished = False
+                with patch("streamlit.session_state", _ClickedState(values, clicked_at)):
+                    try:
+                        ffbridge_streamlit._attach_session_predictions()
+                        finished = True
+                    except StopException:
+                        pass
+                columns = [row[0] for row in con.execute("DESCRIBE self").fetchall()]
+                self.assertIn("Board", columns)
+                if finished or values.get("predictions_cached") or "Pct_NS_Pred" in values["df"].columns:
+                    self.assertIn("Pct_NS_Pred", columns, clicked_at)
+            if finished:
+                break
+        self.assertGreater(clicked_at, 6)
 
 
 if __name__ == "__main__":

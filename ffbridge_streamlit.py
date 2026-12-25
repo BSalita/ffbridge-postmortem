@@ -2007,11 +2007,11 @@ def _attach_session_predictions() -> None:
         session_id,
         pm_create.DEFAULT_CACHE_DIR,
     )
+    set_session_self_table(predicted)  # before the marks that the predictions are there: a click can end the run here
     st.session_state.df = predicted
     st.session_state.predictions_cached = True
     st.session_state.predictions_available = bool(info.get("predictions_available"))
     st.session_state.predictions_session_id = str(session_id)
-    set_session_self_table(predicted)
     warning = info.get("warning")
     if warning:
         st.sidebar.warning(warning)
@@ -2871,8 +2871,9 @@ def create_ui() -> None:
         ask_sql_query()
 
 
-def drop_session_self_table() -> None:
-    con = get_session_duckdb_connection()
+def drop_session_self_table(con=None) -> None:
+    if con is None:
+        con = get_session_duckdb_connection()
     when_connection_free(lambda: con.unregister("self"))
     when_connection_free(lambda: con.execute('DROP TABLE IF EXISTS "self"'))
 
@@ -2884,9 +2885,12 @@ def set_session_self_table(df: pl.DataFrame) -> None:
     ~6,800 columns, and each report query on the registered frame costs
     ~0.1 s against ~0.01 s on the table. The copy costs ~0.3 s once per
     load, and a report runs ~40 queries.
+
+    st.session_state is used only before the old table goes: a click ends the
+    run wherever it is used, and the session would be left without a table.
     """
-    drop_session_self_table()
     con = get_session_duckdb_connection()
+    drop_session_self_table(con)
     when_connection_free(lambda: con.register("_self_frame", df))
     try:
         when_connection_free(lambda: con.execute('CREATE TABLE "self" AS SELECT * FROM _self_frame'))
