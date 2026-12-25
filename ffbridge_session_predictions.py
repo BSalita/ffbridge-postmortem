@@ -6,7 +6,8 @@ percentage among those pairs. Pairs with the same predicted percentage share
 a place. FFBridge ranks most games of one club in a list for each direction:
 ``Direction_Rank`` of ``Direction_Pairs`` is the place in that list, which is
 also ``Global_Scratch_Rank`` there, and the prediction is then placed in the
-same list. ``Global_Scratch_Rank``
+same list. In a game of many clubs the places are those of one club, the one
+where the player of the report sat. ``Global_Scratch_Rank``
 and ``Global_Scratch_Pct`` are the published national scratch rank and
 percentage from the Elo results, the same figures as
 ``ffbridge_session_ranking``. Until that build includes the session they fall
@@ -125,6 +126,7 @@ _PREDICTION_SQL_MARKERS = (
     "direction_rank",
     "direction_pairs",
     "club_rank",
+    "in_ranked_club",
     "rank_diff",
 )
 
@@ -1194,11 +1196,11 @@ def _overlay_published_actuals(official: pl.DataFrame, session_id: Any) -> pl.Da
     return pl.DataFrame(rows, schema=official.schema)
 
 
-def archive_club_code(frame: pl.DataFrame, session_id: Any) -> Optional[str]:
-    """Club code of the pairs in a session archive, from the published ranking."""
+def archive_club_codes(frame: pl.DataFrame, session_id: Any) -> List[str]:
+    """Club codes of the pairs in a session archive, from the published ranking; the club with the most pairs first."""
     published = _published_session_actuals(session_id)
     if published is None or "club_code" not in published.columns:
-        return None
+        return []
     seat_ids = {
         _id_token_value(value)
         for seat in "NESW"
@@ -1207,8 +1209,8 @@ def archive_club_code(frame: pl.DataFrame, session_id: Any) -> Optional[str]:
     }
     seat_ids.discard("")
     if not seat_ids:
-        return None
-    counts: Dict[str, int] = {}
+        return []
+    counts: Counter = Counter()
     id_columns = [
         column
         for column in ("player1_lancelot_id", "player2_lancelot_id", "player1_id", "player2_id")
@@ -1219,21 +1221,47 @@ def archive_club_code(frame: pl.DataFrame, session_id: Any) -> Optional[str]:
         if tokens & seat_ids:
             code = _club_code_text(row.get("club_code"))
             if code:
-                counts[code] = counts.get(code, 0) + 1
-    if not counts:
+                counts[code] += 1
+    return [code for code, _ in counts.most_common()]
+
+
+def ranked_clubs(ranking: Optional[pl.DataFrame]) -> List[str]:
+    """The clubs that FFBridge's ranking names. It does so in the games of many clubs, not in those of one."""
+    official = _official_pairs(ranking)
+    return [] if official.is_empty() else official["Club"].drop_nulls().unique().sort().to_list()
+
+
+def player_club(boards: pl.DataFrame, ranking: Optional[pl.DataFrame]) -> Optional[str]:
+    """The club where the player of the report sat: where the ranking lists the pairs at the player's tables.
+
+    Counted by pairs, because a player can be listed at two clubs. None for boards
+    without a player, and when the ranking names none of these pairs or no clubs.
+    """
+    official = _official_pairs(ranking)
+    if official.is_empty() or "Boards_I_Played" not in boards.columns:
         return None
-    return max(counts, key=counts.get)
+    own_tables = boards.filter(pl.col("Boards_I_Played"))
+    seated = pl.concat([
+        own_tables.select(_pair_key(pl.col(f"Player_ID_{one}"), pl.col(f"Player_ID_{other}")).alias("_pair_key"))
+        for one, other in ("NS", "EW")
+    ]).unique()
+    listed = official.with_columns(_pair_key(pl.col("Left_Id"), pl.col("Right_Id")).alias("_pair_key")).join(seated, on="_pair_key")
+    clubs = Counter(listed["Club"].drop_nulls().to_list())
+    return clubs.most_common(1)[0][0] if clubs else None
 
 
 def ranking_rows(
     boards: pl.DataFrame,
     ranking: Optional[pl.DataFrame],
     session_id: Any = None,
+    club: Optional[str] = None,
 ) -> pl.DataFrame:
-    """One row per ranked pair: club ranks, then global ranks, then percentages.
+    """One row per ranked pair of one club: club ranks, then global ranks, then percentages.
 
-    The actual percentages and ranks are scratch, like the predictions. In a
-    handicapped session FFBridge's published figures follow as Handicap_*.
+    ``club`` is a club of the ranking; without it, the one with the most pairs on
+    these boards. The actual percentages and ranks are scratch, like the
+    predictions. In a handicapped session FFBridge's published figures follow as
+    Handicap_*.
     """
     official = _official_pairs(ranking)
     if session_id is not None:
@@ -1247,10 +1275,10 @@ def ranking_rows(
     if official.height:
         officials = official.to_dicts()
         matches = [_match_prediction(predicted, raw) for raw in officials]
-        # The postmortem is one club's boards. A row from another club can
-        # still match by table number when its player ids are missing.
+        # A row from another club can still match by table number when its
+        # player ids are missing.
         matched_clubs = Counter(raw.get("Club") for raw, pred in zip(officials, matches) if pred is not None)
-        home_club = matched_clubs.most_common(1)[0][0] if matched_clubs else None
+        home_club = club or (matched_clubs.most_common(1)[0][0] if matched_clubs else None)
         for raw, pred in zip(officials, matches):
             if raw.get("Club") != home_club:
                 pred = None
@@ -1335,7 +1363,7 @@ def ranking_rows(
         _attach_field_forecast(club_rows)
 
     # Other clubs were needed to rank against the national field, but the
-    # postmortem reports only the home club's pairs.
+    # table lists only one club's pairs.
     if home_club is not None:
         rows = [raw for raw in rows if raw.get("Club") == home_club]
     ranked = pl.DataFrame(rows, infer_schema_length=None) if rows else pl.DataFrame({name: [] for name in RANKING_COLUMNS})
@@ -1675,8 +1703,14 @@ def apply_session_predictions(
     boards: pl.DataFrame,
     session_id: Any,
     cache_dir: Path,
+    club: Optional[str] = None,
 ) -> Tuple[pl.DataFrame, Dict[str, Any]]:
-    """Attach board predictions and broadcast pair ranks onto every board row."""
+    """Attach board predictions and broadcast pair ranks onto every board row.
+
+    In a game of many clubs the ranks are those of ``club``; without it, of the
+    club where the player sat, and for boards without a player of the club with
+    the most pairs. In_Ranked_Club marks its tables.
+    """
     from mlBridge.ffbridge_prediction_features import attach_room_counts
 
     predicted, warning = _predict_targets(boards, session_id)
@@ -1696,8 +1730,19 @@ def apply_session_predictions(
         else None
     )
     ranking, ranking_warning = load_ranking(session_id, Path(cache_dir))
-    ranks = ranking_rows(predicted, ranking, session_id)
+    clubs = ranked_clubs(ranking)
+    many_clubs = len(clubs) > 1
+    asked, club = club, club if club in clubs else player_club(predicted, ranking)
+    ranks = ranking_rows(predicted, ranking, session_id, club)
     predicted = _broadcast_ranks(predicted, ranks)
+    predicted = predicted.with_columns(
+        (pl.col("Pair_NS").is_not_null() | pl.col("Pair_EW").is_not_null() if many_clubs else pl.lit(True)).alias("In_Ranked_Club")
+    )
+    club_note = (
+        "FFBridge's ranking of this game does not name the club: the places are those of the club with the most pairs."
+        if many_clubs and club is None and (asked or "Boards_I_Played" in predicted.columns)
+        else None
+    )
     # Actuals come from the Elo results once that build has the session
     # (same figures as ffbridge_session_ranking), else from Lancelot.
     # No published ranking means no actuals are shown at all.
@@ -1710,7 +1755,7 @@ def apply_session_predictions(
         actuals_source = "lancelot_ranking"
         actuals_built_at = _file_built_at(Path(cache_dir) / "rankings" / f"{session_id}.json")
     info = {
-        "warning": " ".join(text for text in (warning, fallback_note, ranking_warning) if text) or None,
+        "warning": " ".join(text for text in (warning, fallback_note, ranking_warning, club_note) if text) or None,
         "prediction_source": source,
         "ratings_as_of": ratings_as_of,
         "models_dir": str(models_dir()),
@@ -1724,6 +1769,7 @@ def apply_session_predictions(
         "results_published": ranking is not None,
         "ranking_pairs": ranks.height,
         "ranks": ranks,
+        "club_code": ranks["Club"][0] if many_clubs and ranks["Club"].n_unique() == 1 else None,
     }
     return predicted, info
 
@@ -1738,7 +1784,7 @@ def apply_session_predictions(
 PREDICTION_CACHE_TTL_S = 10 * 60
 _PREDICTION_CACHE_MAX = 16
 _PREDICTION_CACHE_MAX_BYTES = 1 << 30
-_PREDICTION_CACHE: "OrderedDict[Tuple[str, str, int, int], Tuple[float, pl.DataFrame, Dict[str, Any]]]" = OrderedDict()
+_PREDICTION_CACHE: "OrderedDict[Tuple[str, str, Optional[str], int, int], Tuple[float, pl.DataFrame, Dict[str, Any]]]" = OrderedDict()
 _PREDICTION_CACHE_LOCK = threading.Lock()
 
 
@@ -1746,16 +1792,17 @@ def cached_session_predictions(
     boards: pl.DataFrame,
     session_id: Any,
     cache_dir: Path,
+    club: Optional[str] = None,
 ) -> Tuple[pl.DataFrame, Dict[str, Any]]:
-    """apply_session_predictions, reused for PREDICTION_CACHE_TTL_S per input frame."""
-    key = (str(session_id), str(cache_dir), boards.height, int(boards.hash_rows().sum()))
+    """apply_session_predictions, reused for PREDICTION_CACHE_TTL_S per input frame and club."""
+    key = (str(session_id), str(cache_dir), club, boards.height, int(boards.hash_rows().sum()))
     now = time.monotonic()
     with _PREDICTION_CACHE_LOCK:
         hit = _PREDICTION_CACHE.get(key)
         if hit is not None and now - hit[0] < PREDICTION_CACHE_TTL_S:
             _PREDICTION_CACHE.move_to_end(key)
             return hit[1], hit[2]
-    predicted, info = apply_session_predictions(boards, session_id, cache_dir)
+    predicted, info = apply_session_predictions(boards, session_id, cache_dir, club)
     with _PREDICTION_CACHE_LOCK:
         _PREDICTION_CACHE.pop(key, None)
         if predicted.estimated_size() <= _PREDICTION_CACHE_MAX_BYTES:
@@ -1825,15 +1872,18 @@ def prediction_payload(
     *,
     view: str,
     limit: int,
+    club: Optional[str] = None,
 ) -> Dict[str, Any]:
-    predicted, info = cached_session_predictions(boards, session_id, cache_dir)
+    predicted, info = cached_session_predictions(boards, session_id, cache_dir, club)
     if view == "rankings":
         frame = info["ranks"].select(RANKING_COLUMNS)
     else:
         frame = board_prediction_rows(predicted)
     frame = frame.head(limit)
+    club_shown = {"club_code": info["club_code"]} if view == "rankings" and info["club_code"] else {}  # in a game of many clubs
     return {
         "view": view,
+        **club_shown,
         "columns": frame.columns,
         "rows": frame.to_dicts(),
         "row_count": frame.height,

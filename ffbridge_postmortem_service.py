@@ -1300,7 +1300,8 @@ def prediction_by_session(
 ) -> Dict[str, Any]:
     """Club prediction boards or rankings for a session, or for a club and date.
 
-    No player is required and no postmortem is saved.
+    No player is required and no postmortem is saved. Of a game of many clubs the
+    rankings list the club asked for, or else the one with the most pairs.
     """
     import ffbridge_session_predictions as session_predictions
 
@@ -1330,7 +1331,8 @@ def prediction_by_session(
         wanted_club = requested_club.lstrip("0") or "0"
         for _ in range(20):
             frame, meta = load_session_for_predictions(sid)
-            if session_predictions.archive_club_code(frame, sid) in (None, "", wanted_club):
+            archived_clubs = session_predictions.archive_club_codes(frame, sid)
+            if not archived_clubs or wanted_club in archived_clubs:
                 break
             available.discard(sid)
             found = session_predictions.resolve_club_session(requested_club, on_date, available=available)
@@ -1347,19 +1349,19 @@ def prediction_by_session(
             f"Session {sid}{where} has no postmortem yet: call ffbridge_postmortem_generate for a player "
             "who played it, then call again."
         ) from exc
-    archive_club = session_predictions.archive_club_code(frame, sid)
+    archived_clubs = session_predictions.archive_club_codes(frame, sid)
     wanted = None
     if requested_club and requested_club.isdigit():
         wanted = requested_club.lstrip("0") or "0"
     elif requested_club:
         wanted = found.get("club_code")
-    if wanted and archive_club and archive_club != wanted:
+    if wanted and archived_clubs and wanted not in archived_clubs:
         raise FileNotFoundError(
-            f"Session {sid} archive is club {archive_club}, not {wanted}"
+            f"Session {sid} archive is club {', '.join(archived_clubs)}, not {wanted}"
         )
     if found.get("date"):
         meta["game_date"] = found["date"]
-    meta["club_code"] = found.get("club_code") or archive_club
+    meta["club_code"] = found.get("club_code") or (wanted if wanted in archived_clubs else next(iter(archived_clubs), None))
     if found.get("tournament_name"):
         meta["tournament_name"] = found["tournament_name"]
     if found.get("latest_with_postmortem"):
@@ -1371,7 +1373,10 @@ def prediction_by_session(
         CACHE_DIR,
         view=view,
         limit=limit,
+        club=wanted,
     )
+    if payload.get("club_code"):
+        meta["club_code"] = payload["club_code"]
     payload["meta"] = meta
     payload["session_id"] = sid
     return payload

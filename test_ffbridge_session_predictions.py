@@ -209,6 +209,106 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual((attached.height, attached["Club_Rank_NS"][0], attached["Club_Rank_EW"][0]), (1, None, 3))
 
 
+def _national(*clubs: tuple) -> pl.DataFrame:
+    """A national game: (club, scores of its pairs, North-South and East-West in turn). FFBridge has one list for all pairs."""
+    rows = [(club, score, "NS" if place % 2 == 0 else "EW") for club, scores in clubs for place, score in enumerate(scores)]
+    ordered = sorted((score for _, score, _ in rows), reverse=True)
+    ranking = _ranking(*((score, 1 + ordered.index(score), direction, "A") for _, score, direction in rows), table=1)
+    return ranking.with_columns(simultaneousId=pl.Series([club for club, *_ in rows]))
+
+
+class OwnClubTests(unittest.TestCase):
+    """A national game: two tables in the large club 11 (players 1 to 8), one in the small club 22 (9 to 12)."""
+
+    RANKING = _national(("11", (60.0, 40.0, 55.0, 45.0)), ("22", (52.0, 48.0)))
+    BOARDS = _tables((1, 3, 0.55), (5, 7, 0.50), (9, 11, 0.45))
+
+    def _report(self, player: int | None = None, club: str | None = None, ranking: pl.DataFrame | None = RANKING) -> tuple:
+        boards = self.BOARDS
+        if player is not None:
+            boards = boards.with_columns(Boards_I_Played=pl.any_horizontal(pl.col("^Player_ID_.$") == player))
+        with (
+            patch.object(predictions, "_predict_targets", side_effect=lambda frame, _: (frame, None)),
+            patch.object(predictions, "_attach_prior_sessions", side_effect=lambda frame, _: frame),
+            patch("mlBridge.ffbridge_prediction_features.attach_room_counts", side_effect=lambda frame, _: frame),
+            patch.object(predictions, "load_ranking", return_value=(ranking, None)),
+            patch.object(predictions, "_published_session_actuals", return_value=None),
+        ):
+            return predictions.apply_session_predictions(boards, "282793", Path("c"), club)
+
+    def test_the_places_are_those_of_the_players_club(self):
+        for player, club, places_there in ((1, "11", [1, 2, 3, 4]), (12, "22", [1, 2])):
+            with self.subTest(player):
+                boards, info = self._report(player)
+                self.assertEqual((info["ranks"]["Club"].unique().to_list(), info["club_code"], info["warning"]), ([club], club, None))
+                self.assertEqual(info["ranks"]["Club_Rank"].to_list(), places_there)
+                own = boards.filter(pl.col("In_Ranked_Club"))
+                self.assertEqual(own.filter(pl.col("Boards_I_Played")).height, 1)
+                self.assertEqual(own.height, len(places_there) // 2)
+                self.assertEqual(boards.filter(~pl.col("In_Ranked_Club"))["Club_Rank_NS"].drop_nulls().len(), 0)
+
+    def test_the_place_in_the_whole_game_counts_all_clubs(self):
+        ranks = self._report(9)[1]["ranks"]
+        self.assertEqual(ranks.select("Orientation", "Club_Rank", "Global_Scratch_Rank").rows(), [("NS", 1, 3), ("EW", 2, 4)])
+        # Predicted 45 and 55: behind and ahead of the other pairs' 60, 55, 52, 48, 45, 40.
+        self.assertEqual(ranks["Global_Scratch_Rank_Pred"].to_list(), [4, 2])
+
+    def test_boards_without_a_player(self):
+        """The club that was asked for, or else the one with the most pairs."""
+        self.assertEqual(self._report()[1]["club_code"], "11")
+        self.assertEqual(self._report(club="22")[1]["club_code"], "22")
+        self.assertIsNone(self._report()[1]["warning"])
+
+    def test_a_club_that_the_ranking_does_not_name(self):
+        """The table says that it is not the club asked for, or not the player's."""
+        for player, club in ((None, "33"), (99, None)):
+            with self.subTest(player=player, club=club):
+                info = self._report(player, club)[1]
+                self.assertEqual(info["club_code"], "11")
+                self.assertIn("does not name the club", info["warning"])
+
+    def test_a_player_who_is_listed_at_two_clubs(self):
+        """Listed for a second time at the large club, without a table there: the opponents tell where the pair sat."""
+        twice = self.RANKING.with_columns(
+            team_player1_id=pl.Series([1, 3, 9, 7, 9, 11]), team_player2_id=pl.Series([2, 4, 10, 8, 10, 12]))
+        self.assertEqual(self._report(9, ranking=twice)[1]["club_code"], "22")
+
+    def test_a_game_of_one_club(self):
+        """FFBridge's ranking names no club there: every table is listed, whatever club was asked for."""
+        ranking = self.RANKING.with_columns(simultaneousId=pl.lit(None, dtype=pl.Utf8))
+        for club in (None, "11"):
+            boards, info = self._report(9, club, ranking)
+            self.assertEqual((info["ranks"].height, info["club_code"], info["warning"]), (6, None, None))
+            self.assertTrue(boards["In_Ranked_Club"].all())
+        boards, info = self._report(9, ranking=None)  # not published
+        self.assertEqual((info["ranks"].height, info["club_code"]), (6, None))
+        self.assertTrue(boards["In_Ranked_Club"].all())
+
+    def test_the_answer_names_the_club_of_a_national_game(self):
+        for ranking, expected in ((self.RANKING, "22"), (None, None)):
+            predictions._PREDICTION_CACHE.clear()
+            result = self._report(club="22", ranking=ranking)
+            with patch.object(predictions, "apply_session_predictions", return_value=result):
+                answer = predictions.prediction_payload(self.BOARDS, "282793", Path("c"), view="rankings", limit=10, club="22")
+                boards = predictions.prediction_payload(self.BOARDS, "282793", Path("c"), view="boards", limit=10, club="22")
+            self.assertEqual((answer.get("club_code"), "club_code" in boards), (expected, False))
+
+    def test_the_table_of_the_report(self):
+        """The favorite's query lists the pairs of the player's club, and all pairs of a game of one club."""
+        import duckdb
+
+        favorites = json.loads(Path(predictions.__file__).with_name("default.favorites.json").read_text(encoding="utf-8"))
+        sql = favorites["SelectBoxes"]["Vetted_Prompts"]["Overall_Rankings_Predictions"]["prompts"][0]["sql"]
+        self.assertTrue(predictions.sql_needs_predictions("SELECT * FROM self WHERE In_Ranked_Club"))
+        for ranking, pairs in ((self.RANKING, ["A3-NS - n9 - s10", "A3-EW - e11 - w12"]), (None, None)):
+            boards, _ = self._report(12, ranking=ranking)
+            names = [pl.format("{}{}", pl.lit(seat.lower()), f"Player_ID_{seat}").alias(f"Player_Name_{seat}") for seat in "NESW"]
+            with duckdb.connect() as con:
+                con.register("self", boards.with_columns(*names, Section_Name=pl.col("section_name")))
+                table = con.sql(sql).pl()
+            self.assertEqual(table["Pair"].to_list(), pairs) if pairs else self.assertEqual(table.height, 6)
+
+
 class RankingTests(unittest.TestCase):
     def test_club_ranks_then_global_ranks_and_actual_minus_pred_diffs(self):
         ranking = pl.DataFrame(
@@ -1136,7 +1236,11 @@ class ClubSessionTests(unittest.TestCase):
             }
         )
         with patch.object(predictions, "_published_session_actuals", return_value=published):
-            self.assertEqual(predictions.archive_club_code(frame, "282864"), "5802079")
+            self.assertEqual(predictions.archive_club_codes(frame, "282864"), ["5802079"])
+            both = pl.DataFrame({"Player_ID_N": ["213857", "1"], "Player_ID_S": ["231528", "2"], "Player_ID_E": ["3", "3"], "Player_ID_W": ["4", "4"]})
+            more = pl.DataFrame({"player1_lancelot_id": ["3"], "player2_lancelot_id": ["4"], "club_code": ["111"], "National_Scratch_Pct": [45.0]})
+        with patch.object(predictions, "_published_session_actuals", return_value=pl.concat([published, more])):
+            self.assertEqual(predictions.archive_club_codes(both, "282864"), ["111", "5802079"])  # the larger club first
 
 
 
@@ -1160,6 +1264,12 @@ class PredictionCacheTests(unittest.TestCase):
             predictions.cached_session_predictions(self._boards(), "2", Path("c"))
         self.assertEqual(apply.call_count, 3)
 
+    def test_another_club_recomputes(self):
+        with patch.object(predictions, "apply_session_predictions", return_value=(self._boards(), {"warning": None})) as apply:
+            for club in (None, "11", "22", "11"):
+                predictions.cached_session_predictions(self._boards(), "1", Path("c"), club)
+        self.assertEqual(apply.call_count, 3)
+
     def test_expired_entry_recomputes(self):
         with patch.object(predictions, "apply_session_predictions", return_value=(self._boards(), {"warning": None})) as apply:
             predictions.cached_session_predictions(self._boards(), "1", Path("c"))
@@ -1172,6 +1282,7 @@ class PredictionCacheTests(unittest.TestCase):
     def test_boards_and_rankings_are_calculated_once(self):
         info = {
             "ranks": pl.DataFrame({name: [None] for name in predictions.RANKING_COLUMNS}),
+            "club_code": None,
             **dict.fromkeys(("predictions_available", "prediction_source", "ratings_as_of", "warning", "models_dir", "provenance")),
         }
         with patch.object(predictions, "apply_session_predictions", return_value=(self._boards(), info)) as apply:
