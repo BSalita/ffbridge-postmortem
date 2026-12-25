@@ -3236,10 +3236,11 @@ class FFBridgeApp(PostmortemBase):
                     # Start report on first available game
                     game_urls = st.session_state.game_urls_d.get(st.session_state.player_id, {})
                     if len(game_urls) > 0:
-                        st.session_state.deferred_start_report = False
-                        failed = change_game_state(
+                        failed = open_game(
                             str(st.session_state.player_id), None
                         )
+                        # Not before: change_game_state notes the game first, and a click can come between the two.
+                        st.session_state.deferred_start_report = False
                         if failed:
                             return
                         st.session_state.sql_query_mode = False

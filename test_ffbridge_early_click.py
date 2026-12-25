@@ -8,6 +8,7 @@ import duckdb
 import polars as pl
 import streamlit as st
 from streamlit.runtime.scriptrunner_utils.exceptions import StopException
+from streamlit.runtime.state.safe_session_state import SafeSessionState
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import ElementTree
 
@@ -178,6 +179,29 @@ class EarlyClickTests(unittest.TestCase):
             for question in questions:
                 with self.subTest(typed, question=question):
                     self._shows(self._act(self._open(), _type(typed), question), "204", "777")
+
+    def test_a_report_that_fails_at_its_end_leaves_nothing_of_the_player_before(self):
+        """The tables are still those of the game before. The next click must not show them under the new name."""
+        for text in ("777", "Two"):
+            with self.subTest(text):
+                page = self._open()
+                with patch("ffbridge_deal_check.deal_mismatch_notice", side_effect=ValueError("broken")):
+                    page = self._act(page, _type(text)).run()
+                self.assertEqual([shown.value for shown in page.main.text], [])
+                self.assertIn("broken", page.error[0].value)
+
+    def test_a_click_just_before_a_typed_players_game_is_noted(self):
+        """Streamlit ends a run before it keeps a value. The next run must still know that a game is wanted."""
+        keep = SafeSessionState.__setitem__
+
+        def click(state, key, value):
+            if key == self.click_during and value:
+                self.click_during = None
+                raise StopException()
+            keep(state, key, value)
+
+        with patch.object(SafeSessionState, "__setitem__", click):
+            self._shows(self._act(self._open(), _type("777"), "game_to_open"), "204", "777")
 
     def test_one_of_several_matching_players(self):
         for question in (LIST, BUILD):
