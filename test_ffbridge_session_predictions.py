@@ -284,14 +284,18 @@ class OwnClubTests(unittest.TestCase):
         self.assertEqual((info["ranks"].height, info["club_code"]), (6, None))
         self.assertTrue(boards["In_Ranked_Club"].all())
 
-    def test_the_answer_names_the_club_of_a_national_game(self):
-        for ranking, expected in ((self.RANKING, "22"), (None, None)):
-            predictions._PREDICTION_CACHE.clear()
-            result = self._report(club="22", ranking=ranking)
-            with patch.object(predictions, "apply_session_predictions", return_value=result):
-                answer = predictions.prediction_payload(self.BOARDS, "282793", Path("c"), view="rankings", limit=10, club="22")
-                boards = predictions.prediction_payload(self.BOARDS, "282793", Path("c"), view="boards", limit=10, club="22")
-            self.assertEqual((answer.get("club_code"), "club_code" in boards), (expected, False))
+    def test_the_answer_is_about_the_club_asked_for(self):
+        """The rankings and the boards of one club in a national game. Without a club: the boards of all clubs."""
+        for ranking, club, expected, tables in (
+            (self.RANKING, "22", ("22", "22"), 1), (self.RANKING, None, ("11", None), 3), (self.RANKING, "33", ("11", None), 3), (None, "22", (None, None), 3),
+        ):
+            with self.subTest(club=club, published=ranking is not None):
+                predictions._PREDICTION_CACHE.clear()
+                result = self._report(club=club, ranking=ranking)
+                with patch.object(predictions, "apply_session_predictions", return_value=result):
+                    answers = [predictions.prediction_payload(self.BOARDS, "282793", Path("c"), view=view, limit=10, club=club) for view in ("rankings", "boards")]
+                self.assertEqual(tuple(answer.get("club_code") for answer in answers), expected)
+                self.assertEqual(answers[1]["row_count"], tables)
 
     def test_the_table_of_the_report(self):
         """The favorite's query lists the pairs of the player's club, and all pairs of a game of one club."""

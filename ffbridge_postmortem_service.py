@@ -1300,8 +1300,9 @@ def prediction_by_session(
 ) -> Dict[str, Any]:
     """Club prediction boards or rankings for a session, or for a club and date.
 
-    No player is required and no postmortem is saved. Of a game of many clubs the
-    rankings list the club asked for, or else the one with the most pairs.
+    No player is required and no postmortem is saved. Of a game of many clubs both
+    list the club asked for; without one, the boards list every club and the
+    rankings the club with the most pairs.
     """
     import ffbridge_session_predictions as session_predictions
 

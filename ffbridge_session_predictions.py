@@ -1875,12 +1875,13 @@ def prediction_payload(
     club: Optional[str] = None,
 ) -> Dict[str, Any]:
     predicted, info = cached_session_predictions(boards, session_id, cache_dir, club)
+    one_club = view == "rankings" or club is not None and club == info["club_code"]  # in a game of many clubs
     if view == "rankings":
         frame = info["ranks"].select(RANKING_COLUMNS)
     else:
-        frame = board_prediction_rows(predicted)
+        frame = board_prediction_rows(predicted.filter(pl.col("In_Ranked_Club")) if one_club else predicted)
     frame = frame.head(limit)
-    club_shown = {"club_code": info["club_code"]} if view == "rankings" and info["club_code"] else {}  # in a game of many clubs
+    club_shown = {"club_code": info["club_code"]} if one_club and info["club_code"] else {}
     return {
         "view": view,
         **club_shown,
