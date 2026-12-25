@@ -262,6 +262,25 @@ class EarlyClickTests(unittest.TestCase):
             page.run()
         self._shows(self._act(page, _type("Two")), "204", "777")
 
+    def test_no_report_buttons_without_a_game(self):
+        """A report button would calculate the figures of a game that the page doesn't show. The message goes with the next player."""
+        for name, act in (("unknown name", _type("Nobody")), ("several names", _type("Anna")), ("game that can't be read", _choose(BROKEN))):
+            with self.subTest(name):
+                page = self._act(self._open(), act)
+                self.assertEqual([button.key for button in page.sidebar.button], [])
+                self._shows(self._act(page, _type("777")), "204", "777")
+
+    def test_a_list_of_games_that_cannot_be_read(self):
+        """A click ends the first reading of the list, and the second one fails. The page says so, and the next player opens."""
+        page = self._open()
+        with patch.object(client, LIST, side_effect=StopException()):
+            self._act(page, _type("Two"))
+        with patch.object(client, LIST, side_effect=ValueError("This list can't be read.")):
+            page.run()
+        self.assertEqual([exception.value for exception in page.exception], [])
+        self.assertIn("This list can't be read.", page.error[0].value)
+        self._shows(self._act(page, _type("555")), "103")
+
     def test_a_game_without_a_report(self):
         self.without_report = ("102",)
         page = self._act(self._open(), _choose("102"), BUILD)

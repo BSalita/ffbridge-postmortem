@@ -3276,8 +3276,7 @@ class FFBridgeApp(PostmortemBase):
                     # Clear stale tournament/session state
                     if hasattr(st.session_state, 'simultane_id'):
                         del st.session_state.simultane_id
-                    if hasattr(st.session_state, 'session_id'):
-                        del st.session_state.session_id
+                    st.session_state.session_id = None
                     if hasattr(st.session_state, 'last_search_query'):
                         del st.session_state.last_search_query
         # URL-driven auto-load: when ?player_id=X[&session_id=Y] is in the URL on cold load,
@@ -3420,6 +3419,7 @@ class FFBridgeApp(PostmortemBase):
                             or row.get('license_number')
                             or input_value
                         )
+                        st.session_state.pop("player_search_error", None)  # of the search before
                         st.session_state.lancelot_player_id = str(lancelot_or_classic_id)
                         st.session_state.player_id = str(license_number or lancelot_or_classic_id)
                         if license_number:
@@ -3570,7 +3570,8 @@ class FFBridgeApp(PostmortemBase):
 
         _render_upcoming_entries_sidebar()
 
-        if st.session_state.get("favorites") and st.session_state.get("df") is not None:
+        # df can still be that of the game before: after an unknown name, or a game that can't be opened.
+        if st.session_state.get("favorites") and st.session_state.get("df") is not None and st.session_state.get("session_id") is not None:
             st.sidebar.markdown("---")
             st.sidebar.write(chrome_text(
                 "favorite_prompts",
